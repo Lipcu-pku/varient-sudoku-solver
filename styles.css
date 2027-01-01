@@ -20,6 +20,8 @@
      muted/45% opacity gives — the digits were unreadable at glance. */
   --hint-color: #c8cfff;
   --hint-opacity: 0.85;
+  /* User-authored candidate notes (per-cell allow-lists). */
+  --note-color: #fbbf24;
 }
 
 :root[data-theme="light"] {
@@ -39,6 +41,7 @@
      themes read the same variable. */
   --hint-color: #5b6289;
   --hint-opacity: 0.55;
+  --note-color: #b45309;
 }
 
 body {
@@ -1019,6 +1022,27 @@ section {
   font-weight: 700;
 }
 .sudoku-cell.pm-confirmed {
+  background-color: color-mix(in oklab, var(--success) 12%, var(--surface));
+}
+
+/* Candidate-notes overlay (user-authored per-cell allow-list). */
+.notes-svg { position: absolute; top: 0; left: 0; pointer-events: none; overflow: visible; }
+.notes-svg .note-digit {
+  fill: var(--note-color);
+  font-family: "SF Mono", "Consolas", monospace;
+  font-weight: 700;
+}
+/* In the Notes tool a filled cell hides its value so the notes can be edited. */
+.sudoku-cell.notes-editing { color: transparent; }
+
+/* Determined-cell overlay (SudokuCore.findDetermined): forced cells show a
+   green placeholder, everything else stays blank. */
+.sudoku-cell.det-confirmed::placeholder {
+  color: var(--success);
+  opacity: 0.95;
+  font-weight: 700;
+}
+.sudoku-cell.det-confirmed {
   background-color: color-mix(in oklab, var(--success) 12%, var(--surface));
 }
 

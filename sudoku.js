@@ -76,6 +76,7 @@ window.SudokuApp = (function () {
   const T = {
     tab: {
       digit:     { en: 'Digits',       zh: '数字' },
+      notes:     { en: 'Notes',        zh: '笔记' },
       region:    { en: 'Regions',      zh: '宫格' },
       rainbow:   { en: 'Spectradoku',  zh: '光谱数独' },
       cage:      { en: 'Cages',        zh: '杀手框' },
@@ -119,6 +120,8 @@ window.SudokuApp = (function () {
     hint: {
       digit:  { en: 'Type 1..9 / A..G to place a given. Backspace clears.',
                 zh: '输入 1..9 / A..G 填入已知数字，Backspace 清除。' },
+      notes:  { en: 'Click a cell and type digits to toggle its notes — the cell may only be filled with one of the noted digits (other digits are rejected by the solver). Backspace clears the cell’s notes. Noted cells show their notes instead of the auto-solution hint.',
+                zh: '点击格子并输入数字来添加/移除笔记 — 该格只能填入笔记中的数字（其他数字会被求解器排除）。Backspace 清除该格笔记。有笔记的格子会显示笔记，而不是自动解提示。' },
       region: { en: 'Pick a region color, then click or drag across cells to paint. Each region needs exactly N cells.',
                 zh: '选择一种颜色后点击或拖动格子上色。每个宫格必须包含 N 个单元格。' },
       rainbow:{ en: 'Spectradoku: pick a color, then click or drag to color cells. Each row/column/box must contain all N colors, and each digit must appear once in every color.',
@@ -214,6 +217,7 @@ window.SudokuApp = (function () {
     prev:    { en: '◀ Previous',      zh: '◀ 上一解' },
     next:    { en: 'Next ▶',          zh: '下一解 ▶' },
     pencil:  { en: 'Pencilmarks',     zh: '候选数' },
+    determine: { en: 'Determined cells', zh: '确定格' },
     reset:   { en: 'Clear digits',    zh: '清空数字' },
     example: { en: 'Load example',    zh: '载入示例' },
     wipe:    { en: 'Clear all',       zh: '全部清除' },
@@ -339,6 +343,11 @@ window.SudokuApp = (function () {
       /* Pencilmark analysis */
       pencilmarkOn: false,
       pencilmarkStats: null,   /* { freq: Uint16Array(N*N*(N+1)), maxPerCell: Uint16Array(N*N) } */
+      /* Determined-cell analysis: a mode chip like pencilmarks. When on, the
+         worker runs SudokuCore.findDetermined instead of enumerating
+         solutions, and only cells forced in every solution are displayed. */
+      determinedOn: false,
+      determinedResult: null,  /* result object from findDetermined */
       /* Drag state for cage painting. */
       cageDrag: null,    /* null | { mode: 'add' | 'remove' } */
       hoverCageIdx: -1,
@@ -394,6 +403,8 @@ window.SudokuApp = (function () {
         state.lkNotice = '';
         state.pencilmarkOn = false;
         state.pencilmarkStats = null;
+        state.determinedOn = false;
+        state.determinedResult = null;
         rebuild();
       });
       btns[p.label] = b;
@@ -440,6 +451,8 @@ window.SudokuApp = (function () {
         state.lkNotice = '';
         state.pencilmarkOn = false;
         state.pencilmarkStats = null;
+        state.determinedOn = false;
+        state.determinedResult = null;
         rebuild();
       },
     });
@@ -494,7 +507,7 @@ window.SudokuApp = (function () {
   /* Tool tabs are grouped by category so related tools sit on the same row.
      Each group renders as its own centered pill row inside `.tool-tabs-wrap`. */
   const TOOL_GROUPS = [
-    { label: { en: 'Basic',      zh: '基础'   }, tools: ['digit', 'region', 'rainbow', 'cage', 'extraRegion', 'grid'] },
+    { label: { en: 'Basic',      zh: '基础'   }, tools: ['digit', 'notes', 'region', 'rainbow', 'cage', 'extraRegion', 'grid'] },
     { label: { en: 'Lines',      zh: '线约束' }, tools: ['thermo', 'slowThermo', 'whisper', 'regionSum', 'modular', 'renban', 'palindrome', 'entropic', 'parityLine', 'between', 'lockout', 'sequence'] },
     { label: { en: 'Arrows',     zh: '箭头'   }, tools: ['arrow', 'hitpoint'] },
     { label: { en: 'Edge clues', zh: '外圈线索' }, tools: ['sky', 'sandwich', 'littleKiller', 'xsum'] },
@@ -553,6 +566,7 @@ window.SudokuApp = (function () {
     hint.style.textAlign = 'center';
     p.appendChild(hint);
 
+    if (state.tool === 'notes')     fillNotesPanel(p);
     if (state.tool === 'region')    fillRegionPanel(p);
     if (state.tool === 'rainbow')   fillRainbowPanel(p);
     if (state.tool === 'cage')      fillCagePanel(p);
@@ -921,6 +935,8 @@ window.SudokuApp = (function () {
     state.lkNotice = '';
     state.pencilmarkOn = false;
     state.pencilmarkStats = null;
+    state.determinedOn = false;
+    state.determinedResult = null;
     /* If any cell is deleted, the default rectangular regions are wrong —
        jump the user straight to the region editor. */
     if (Array.prototype.some.call(carry, v => v)) state.tool = 'region';
@@ -959,6 +975,7 @@ window.SudokuApp = (function () {
       pz.regions[i] = -1;
       if (pz.parity) pz.parity[i] = 0;
       if (pz.rainbow) pz.rainbow[i] = 0;
+      if (pz.notes) pz.notes[i] = 0;
       if (pz.colIndex) pz.colIndex[i] = 0;
       if (pz.rowIndex) pz.rowIndex[i] = 0;
       if (pz.countCircles) pz.countCircles[i] = 0;
@@ -1063,6 +1080,44 @@ window.SudokuApp = (function () {
         onClick: () => { state.puzzle.parity.fill(0); rebuild(); },
       }));
     }
+  }
+
+  /* ---------- Notes tool (per-cell candidate allow-list) ---------- */
+  function fillNotesPanel(p) {
+    const pz = state.puzzle;
+    const nRows = pz.rows != null ? pz.rows : pz.N;
+    const nCols = pz.cols != null ? pz.cols : pz.N;
+    const total = nRows * nCols;
+    let cells = 0;
+    for (let i = 0; i < total; i++) if (pz.notes && pz.notes[i]) cells++;
+    p.appendChild(el('span', null,
+      L({ en: `Cells with notes: ${cells}`, zh: `有笔记的格子：${cells}` })));
+    if (cells) {
+      p.appendChild(btn({ en: 'Clear all notes', zh: '清空全部笔记' }, {
+        secondary: true,
+        onClick: () => { pz.notes.fill(0); rebuild(); },
+      }));
+    }
+  }
+
+  /* Toggle one digit in a cell's notes. notes[i] is a bitmask; 0 means
+     "unrestricted", so toggling the last digit off restores a free cell. */
+  function toggleNoteAt(i, v) {
+    const pz = state.puzzle;
+    if (!pz.notes) return;
+    pz.notes[i] = (pz.notes[i] || 0) ^ (1 << (v - 1));
+    if (state.tool === 'notes') fillToolPanel();   /* refresh the live counter */
+    drawNotes();
+    analyze();
+  }
+
+  function clearNotesAt(i) {
+    const pz = state.puzzle;
+    if (!pz.notes || !pz.notes[i]) return;
+    pz.notes[i] = 0;
+    if (state.tool === 'notes') fillToolPanel();
+    drawNotes();
+    analyze();
   }
 
   function fillSandwichPanel(p) {
@@ -2306,6 +2361,9 @@ window.SudokuApp = (function () {
 
     /* Pencilmark analysis overlay (only when pencilmarkOn). */
     drawPencilmarks();
+
+    /* Candidate-notes overlay (always, unless a derived overlay hides it). */
+    drawNotes();
   }
 
   function hasCustomRegions() {
@@ -3353,6 +3411,71 @@ window.SudokuApp = (function () {
     grid.appendChild(svg);
   }
 
+  /* Notes overlay: draws the user's candidate notes (the per-cell digit
+     allow-list) as small digits inside cells. Hidden while the pencilmark
+     analysis or the determined-cell overlay is showing. On a filled cell the
+     digit itself is shown instead — except in the Notes tool, where the value
+     is temporarily hidden so the notes can be edited. */
+  function drawNotes() {
+    const pz = state.puzzle;
+    const grid = state.dom.grid;
+    if (!grid) return;
+    grid.querySelectorAll('.notes-svg').forEach(n => n.remove());
+    state.dom.cells.forEach(c => { if (c) c.classList.remove('notes-editing'); });
+    if (state.pencilmarkOn || (state.determinedOn && state.determinedResult)) return;
+    const notes = pz.notes;
+    if (!notes) return;
+    const N = pz.N;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
+    const total = nRows * nCols;
+    let any = false;
+    for (let i = 0; i < total; i++) {
+      if (pz.deleted && pz.deleted[i]) continue;
+      if (notes[i]) { any = true; break; }
+    }
+    if (!any) return;
+    const size = state.dom.cellSize || cellSize(Math.max(nRows, nCols));
+    const W = nCols * size, H = nRows * size;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'notes-svg');
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    const rowsForN = Math.ceil(Math.sqrt(N));
+    const colsForN = Math.ceil(N / rowsForN);
+    const fs = Math.max(6, size * (N > 9 ? 0.18 : 0.22));
+    for (let i = 0; i < total; i++) {
+      if (pz.deleted && pz.deleted[i]) continue;
+      const mask = notes[i];
+      if (!mask) continue;
+      const hasVal = !!pz.values[i];
+      if (hasVal && state.tool !== 'notes') continue;
+      const cell = state.dom.cells[i];
+      if (hasVal && cell) cell.classList.add('notes-editing');
+      const r = (i / nCols) | 0, c = i % nCols;
+      for (let v = 1; v <= N; v++) {
+        if (!(mask & (1 << (v - 1)))) continue;
+        /* Digits sit in fixed slots (digit 1 top-left …) so a cell's layout
+           stays stable as notes are toggled. */
+        const slot = v - 1;
+        const rr = (slot / colsForN) | 0, cc = slot % colsForN;
+        const px = c * size + (cc + 0.5) * (size / colsForN);
+        const py = r * size + (rr + 0.5) * (size / rowsForN);
+        const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        t.setAttribute('class', 'note-digit');
+        t.setAttribute('x', px);
+        t.setAttribute('y', py);
+        t.setAttribute('text-anchor', 'middle');
+        t.setAttribute('dominant-baseline', 'central');
+        t.setAttribute('font-size', fs);
+        t.textContent = digitToChar(v);
+        svg.appendChild(t);
+      }
+    }
+    grid.appendChild(svg);
+  }
+
   /* ---------- Cell interaction dispatch ---------- */
   function attachCellHandlers(input, i) {
     input.addEventListener('focus', () => {
@@ -3405,6 +3528,23 @@ window.SudokuApp = (function () {
       if (e.key === 'ArrowLeft'  && idx % nCols > 0)         { e.preventDefault(); focusIf(idx - 1); return; }
       if (e.key === 'ArrowDown'  && idx < nCols * (nRows - 1)) { e.preventDefault(); focusIf(idx + nCols); return; }
       if (e.key === 'ArrowUp'    && idx >= nCols)              { e.preventDefault(); focusIf(idx - nCols); return; }
+      if (state.tool === 'notes') {
+        /* Notes tool: digits toggle a candidate note; Backspace clears all
+           notes in the cell. The cell's given value is never touched here. */
+        if (e.key === 'Backspace' || e.key === 'Delete') {
+          e.preventDefault();
+          clearNotesAt(idx);
+          return;
+        }
+        if (isDigitKey(e.key, N)) {
+          e.preventDefault();
+          toggleNoteAt(idx, charToDigit(e.key));
+          return;
+        }
+        if (e.key === 'Tab' || e.key === 'Enter' || e.metaKey || e.ctrlKey || e.altKey) return;
+        e.preventDefault();
+        return;
+      }
       if (state.tool !== 'digit') { e.preventDefault(); return; }
       if (e.key === 'Backspace' || e.key === 'Delete') {
         e.preventDefault();
@@ -3431,6 +3571,13 @@ window.SudokuApp = (function () {
 
     input.addEventListener('input', e => {
       const N = state.puzzle.N;
+      if (state.tool !== 'digit') {
+        /* Only the Digits tool writes givens; keep the input display in sync
+           with the model if a paste/IME event slipped through. */
+        const vv = state.puzzle.values[i];
+        input.value = vv ? digitToChar(vv) : '';
+        return;
+      }
       const raw = e.target.value.toUpperCase();
       const v = charToDigit(raw);
       if (v >= 1 && v <= N) {
@@ -3825,16 +3972,28 @@ window.SudokuApp = (function () {
     state.solutionIdx = 0;
     state.solutions = [];
     state.reachedCap = false;
-    /* Any edit invalidates the previous pencilmark analysis — turn it off
-       so stale marks never reach the DOM. The button will re-enable itself
-       through updateNav once the fresh solve returns. */
+    /* Any edit invalidates the previous pencilmark / determined analysis —
+       turn the overlays off so stale marks never reach the DOM. The
+       pencilmark button re-enables itself through updateNav once the fresh
+       solve returns; the determined mode stays on and re-runs. */
     state.pencilmarkOn = false;
     state.pencilmarkStats = null;
-    if (state.dom.pencilBtn) state.dom.pencilBtn.classList.remove('active');
+    state.determinedResult = null;
+    if (state.dom.pencilBtn) {
+      state.dom.pencilBtn.classList.remove('active');
+      state.dom.pencilBtn.disabled = true;
+    }
+    if (state.dom.detBtn) state.dom.detBtn.classList.toggle('active', state.determinedOn);
     saveToHash();
 
-    /* Clear placeholders + errors. */
-    state.dom.cells.forEach(c => { if (!c) return; c.classList.remove('error'); c.placeholder = ''; c.classList.remove('hint-only'); });
+    /* Clear placeholders + errors + derived overlay classes. */
+    state.dom.cells.forEach(c => {
+      if (!c) return;
+      c.classList.remove('error', 'hint-only', 'pm-confirmed', 'det-confirmed', 'notes-editing');
+      c.placeholder = '';
+    });
+    drawPencilmarks();
+    drawNotes();
 
     const conflicts = Core.findConflicts(state.puzzle);
     /* User-authored JS rules add their own conflicts + blocking messages
@@ -3882,6 +4041,7 @@ window.SudokuApp = (function () {
       (p.xv && p.xv.length) ||
       (p.parity && Array.prototype.some.call(p.parity, v => !!v)) ||
       (p.rainbow && Array.prototype.some.call(p.rainbow, v => !!v)) ||
+      (p.notes && Array.prototype.some.call(p.notes, v => !!v)) ||
       (p.littleKillers && p.littleKillers.length) ||
       (p.colIndex && Array.prototype.some.call(p.colIndex, v => !!v)) ||
       (p.rowIndex && Array.prototype.some.call(p.rowIndex, v => !!v)) ||
@@ -3951,15 +4111,30 @@ window.SudokuApp = (function () {
     solverBusy = true;
     state.pendingLive = !!triggeredByLive;
     state.pendingStart = performance.now();
-    setStatus(L({ en: 'Solving…', zh: '求解中…' }));
+    const mode = state.determinedOn ? 'determined' : 'all';
+    setStatus(mode === 'determined'
+      ? L({ en: 'Finding determined cells…', zh: '确定格分析中…' })
+      : L({ en: 'Solving…', zh: '求解中…' }));
     /* structured clone handles TypedArrays and plain objects natively,
        so we can post the puzzle as-is; the worker gets its own copy. */
-    solver.postMessage({ id, puzzle: state.puzzle });
+    solver.postMessage({ id, puzzle: state.puzzle, mode });
   }
 
   function onSolverMessage(e) {
     const data = e.data;
     if (data.id !== solverActiveId) return;   /* stale response, ignore */
+    if (data.progress) {
+      /* Live progress from findDetermined — update the status line only; the
+         solve is still running, so keep solverBusy set. */
+      if (state.determinedOn) {
+        const pr = data.progress;
+        setStatus(L({
+          en: `Finding determined cells… ${pr.checked}/${pr.pending} checks (${pr.detCount} determined so far)`,
+          zh: `确定格分析中… 已检查 ${pr.checked}/${pr.pending} 格（已确认 ${pr.detCount} 格确定）`,
+        }));
+      }
+      return;
+    }
     solverBusy = false;
     if (data.error) {
       /* A custom rule that throws inside the solver aborts with a named
@@ -3971,6 +4146,23 @@ window.SudokuApp = (function () {
                       zh: '求解器出错 — 详见控制台。' }), 'err');
       }
       console.error('solver-worker:', data.error);
+      return;
+    }
+    /* Ignore a result whose mode no longer matches the UI (the mode chip was
+       toggled while this request was in flight and no newer request replaced
+       it, e.g. with live solve off). */
+    if (data.mode && data.mode !== (state.determinedOn ? 'determined' : 'all')) return;
+    if (data.mode === 'determined') {
+      state.solutions = [];
+      state.reachedCap = false;
+      state.solutionIdx = 0;
+      state.pencilmarkOn = false;
+      state.pencilmarkStats = null;
+      if (state.dom.pencilBtn) state.dom.pencilBtn.classList.remove('active');
+      state.determinedResult = data.result || null;
+      drawPencilmarks();
+      renderDetermined(data.result, data.dt);
+      updateNav();
       return;
     }
     if (data.invalidRegions) {
@@ -4011,7 +4203,7 @@ window.SudokuApp = (function () {
     state.dom.cells.forEach((c, i) => {
       if (!c) return;
       c.placeholder = '';
-      c.classList.remove('hint-only');
+      c.classList.remove('hint-only', 'pm-confirmed', 'det-confirmed', 'notes-editing');
       if (rainbow && !rainbow[i]) {
         c.classList.remove('rainbow-tinted', 'rainbow-derived');
         c.style.removeProperty('--rainbow-bg');
@@ -4029,9 +4221,12 @@ window.SudokuApp = (function () {
        overlay drawn by drawPencilmarks — skip the single-solution hints
        so the two layers don't overlap. */
     const pm = state.pencilmarkOn;
+    const notes = state.puzzle.notes;
     state.dom.cells.forEach((c, i) => {
       if (!c) return;
-      if (!values[i] && !pm) { c.placeholder = digitToChar(solValues[i]); c.classList.add('hint-only'); }
+      /* Cells with notes show their notes instead of the auto-solution hint;
+         with the pencilmark overlay the notes are hidden as well. */
+      if (!values[i] && !pm && !(notes && notes[i])) { c.placeholder = digitToChar(solValues[i]); c.classList.add('hint-only'); }
       /* Spectradoku: paint the derived color on cells the user didn't paint,
          so every cell in the shown solution carries both digit and color. */
       if (solColors && rainbow && !rainbow[i]) {
@@ -4043,6 +4238,7 @@ window.SudokuApp = (function () {
       }
     });
     if (pm) drawPencilmarks();
+    drawNotes();
     const total = state.solutions.length;
     const totalLabel = state.reachedCap ? '200+' : String(total);
     if (total === 1) {
@@ -4052,6 +4248,62 @@ window.SudokuApp = (function () {
       setStatus(L({
         en: `Solution ${state.solutionIdx + 1} of ${totalLabel} (${elapsedMs} ms).`,
         zh: `第 ${state.solutionIdx + 1} / ${totalLabel} 种解（${elapsedMs} ms）。`,
+      }));
+    }
+  }
+
+  /* Render the result of SudokuCore.findDetermined: cells that hold the same
+     digit in every solution get a green placeholder; everything else stays
+     blank. The status line reports how many cells are forced and whether the
+     puzzle is unique, multi-solution, unsolvable, or timed out. */
+  function renderDetermined(data, elapsedMs) {
+    if (!data) return;
+    const pz = state.puzzle;
+    const N = pz.N;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
+    const total = nRows * nCols;
+    const { values, rainbow } = pz;
+    state.dom.cells.forEach((c, i) => {
+      if (!c) return;
+      c.placeholder = '';
+      c.classList.remove('hint-only', 'pm-confirmed', 'det-confirmed', 'notes-editing');
+      if (rainbow && !rainbow[i]) {
+        c.classList.remove('rainbow-tinted', 'rainbow-derived');
+        c.style.removeProperty('--rainbow-bg');
+      }
+    });
+    const det = data.determined, detVals = data.values;
+    if (det && detVals) {
+      for (let i = 0; i < total; i++) {
+        if (!det[i]) continue;
+        if (values[i]) continue;          /* givens already show in place */
+        const c = state.dom.cells[i];
+        if (!c) continue;
+        c.placeholder = digitToChar(detVals[i]);
+        c.classList.add('det-confirmed');
+      }
+    }
+    drawNotes();
+    const dt = Math.round(elapsedMs != null ? elapsedMs : (data.elapsedMs || 0));
+    const totalCells = data.total != null ? data.total : total;
+    if (data.status === 'unique') {
+      setStatus(L({ en: `Unique solution — all ${totalCells} cells are determined (${dt} ms).`,
+                    zh: `唯一解 — 全部 ${totalCells} 格均可确定（${dt} ms）。` }), 'ok');
+    } else if (data.status === 'none') {
+      setStatus(L({ en: 'No solution under the current constraints.', zh: '当前条件下无解。' }), 'err');
+    } else if (data.status === 'invalidRegions') {
+      setStatus(L({ en: 'Regions are incomplete — every region needs exactly N cells.',
+                    zh: '宫格不完整 — 每个宫格必须恰好包含 N 格。' }), 'err');
+    } else if (data.status === 'multiple') {
+      setStatus(L({
+        en: `Determined cells: ${data.detCount} / ${totalCells} — the other ${data.nonDetCount} differ between solutions (${dt} ms).`,
+        zh: `确定格：${data.detCount} / ${totalCells} — 其余 ${data.nonDetCount} 格在不同解中取值不同（${dt} ms）。`,
+      }));
+    } else {
+      setStatus(L({
+        en: `Stopped after ${dt} ms: ${data.detCount} cells proven determined, ${data.nonDetCount} proven variable, ${data.unknownCount} unresolved.`,
+        zh: `已停止（${dt} ms）：已证明 ${data.detCount} 格确定、${data.nonDetCount} 格不确定，另有 ${data.unknownCount} 格未判定。`,
       }));
     }
   }
@@ -4066,15 +4318,16 @@ window.SudokuApp = (function () {
        keypad); every button access below must be guarded. */
     if (!state.dom.prevBtn) return;
     const many = state.solutions.length > 1;
-    /* Pencilmark mode shows candidates from every solution at once — the
-       per-solution navigator has nothing to advance, so disable it there. */
+    /* Pencilmark and determined modes are analyses, not per-solution views —
+       the navigator has nothing to advance, so disable it there. */
     const pm = state.pencilmarkOn;
-    state.dom.prevBtn.disabled = pm || !many || state.solutionIdx <= 0;
-    state.dom.nextBtn.disabled = pm || !many || state.solutionIdx >= state.solutions.length - 1;
+    const det = state.determinedOn;
+    state.dom.prevBtn.disabled = pm || det || !many || state.solutionIdx <= 0;
+    state.dom.nextBtn.disabled = pm || det || !many || state.solutionIdx >= state.solutions.length - 1;
     if (state.dom.pencilBtn) {
       const n = state.solutions.length;
       const cap = state.reachedCap;
-      const enabled = n >= 1 && n <= 196 && !cap;
+      const enabled = n >= 1 && n <= 196 && !cap && !det;
       state.dom.pencilBtn.disabled = !enabled;
       if (!enabled && state.pencilmarkOn) {
         state.pencilmarkOn = false;
@@ -4082,6 +4335,7 @@ window.SudokuApp = (function () {
         state.dom.pencilBtn.classList.remove('active');
       }
     }
+    if (state.dom.detBtn) state.dom.detBtn.classList.toggle('active', det);
   }
 
   /* Build per-cell candidate-frequency stats across every current solution.
@@ -4209,9 +4463,37 @@ window.SudokuApp = (function () {
       }
       renderSolution(0);
       drawPencilmarks();
+      drawNotes();
       updateNav();
     });
     state.dom.pencilBtn = pencilBtn;
+    /* Determined-cells mode chip. When active, the worker runs
+       SudokuCore.findDetermined (solution-diversity analysis) instead of
+       enumerating every solution, and the grid shows only forced cells.
+       Mutually exclusive with the pencilmark overlay. */
+    const detBtn = el('button', 'flag-chip' + (state.determinedOn ? ' active' : ''));
+    detBtn._label = T.determine;
+    detBtn.textContent = L(T.determine);
+    detBtn.title = L({
+      en: 'Show only the cells whose digit is the same in every solution. Fast: compares very different solutions first, then only verifies cells that still agree — it never enumerates every solution. Green digits = determined; other empty cells can vary.',
+      zh: '只显示在所有解中都相同的格子（确定格）。速度快：先找差异很大的解进行比较，再只对仍有分歧的格子做验证，不枚举所有解。绿色数字 = 确定格；其余空格在不同解中取值不同。',
+    });
+    detBtn.addEventListener('click', () => {
+      state.determinedOn = !state.determinedOn;
+      state.determinedResult = null;
+      if (state.determinedOn) {
+        /* Pencilmark overlay and determined mode cannot both own the cells. */
+        state.pencilmarkOn = false;
+        state.pencilmarkStats = null;
+        if (state.dom.pencilBtn) {
+          state.dom.pencilBtn.classList.remove('active');
+          state.dom.pencilBtn.disabled = true;
+        }
+      }
+      detBtn.classList.toggle('active', state.determinedOn);
+      analyze();
+    });
+    state.dom.detBtn = detBtn;
     const resetBtn = btn(T.reset, {
       secondary: true,
       onClick: () => {
@@ -4242,6 +4524,8 @@ window.SudokuApp = (function () {
         state.lkNotice = '';
         state.pencilmarkOn = false;
         state.pencilmarkStats = null;
+        state.determinedOn = false;
+        state.determinedResult = null;
         rebuild();
       },
     });
@@ -4267,7 +4551,7 @@ window.SudokuApp = (function () {
       en: 'Open this puzzle on sudokupad.app for the full play experience (timer, check, undo/redo, snapshots). Constraints not natively supported by SudokuPad are drawn as colored lines and explained in the puzzle description.',
       zh: '在 sudokupad.app 上打开此谜题以获得完整的游玩体验（计时、检查、撤销/重做、快照）。SudokuPad 不原生支持的约束以彩色线条绘制并在题目说明中解释。',
     });
-    solveRow.append(solveBtn, state.dom.prevBtn, state.dom.nextBtn, liveChip, pencilBtn);
+    solveRow.append(solveBtn, state.dom.prevBtn, state.dom.nextBtn, liveChip, pencilBtn, detBtn);
     manageRow.append(resetBtn, exampleBtn, shareBtn, sudokupadBtn, wipeBtn);
     actionsWrap.append(solveRow, manageRow);
     container.appendChild(actionsWrap);
@@ -4285,6 +4569,7 @@ window.SudokuApp = (function () {
     }
     state.puzzle.values.fill(0);
     state.puzzle.given.fill(0);
+    if (state.puzzle.notes) state.puzzle.notes.fill(0);
     for (let i = 0; i < N * N; i++) {
       if (ex[i]) {
         state.puzzle.values[i] = ex[i];

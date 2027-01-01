@@ -7,6 +7,15 @@
  * back. To cancel an in-flight solve, the main thread terminates this
  * worker and spawns a new one — that's the only way to preempt a running
  * JS turn since Workers are single-threaded internally.
+ *
+ * Two request modes:
+ *   mode 'all' (default) — SudokuCore.findSolutions: enumerate up to 200
+ *                          solutions for the Solve / Pencilmarks views.
+ *   mode 'determined'    — SudokuCore.findDetermined: which cells are forced
+ *                          in every solution. Emits progress messages
+ *                          ({ id, mode, progress }) before the final result.
+ *   The final response always carries the request's `mode`, so the main
+ *   thread can ignore a result whose mode no longer matches the UI.
  */
 /* Keep this list in sync with index.html — every constraint plugin the UI
    knows about must load here too, otherwise the solver runs on this thread
@@ -34,21 +43,39 @@ importScripts(
   'sudoku-core.js'
 );
 
+/* Generous wall-clock budget for the determined-cell analysis. When it runs
+   out the result is marked partial: every reported determined /
+   non-determined cell is still proven, the rest are "unresolved". */
+const DETERMINED_BUDGET_MS = 10000;
+
 self.onmessage = function (e) {
-  const { id, puzzle } = e.data;
+  const { id, puzzle, mode } = e.data;
   const t0 = performance.now();
+  const reqMode = mode === 'determined' ? 'determined' : 'all';
   try {
-    const found = self.SudokuCore.findSolutions(puzzle);
-    const dt = (performance.now() - t0) | 0;
-    self.postMessage({
-      id,
-      dt,
-      solutions:      found.solutions,
-      reachedCap:     !!found.reachedCap,
-      invalidRegions: !!found.invalidRegions,
-      customTimeout:  !!found.customTimeout,
-    });
+    if (reqMode === 'determined') {
+      const result = self.SudokuCore.findDetermined(puzzle, {
+        budgetMs: DETERMINED_BUDGET_MS,
+        onProgress: (p) => {
+          try { self.postMessage({ id, mode: 'determined', progress: p }); } catch (_) {}
+        },
+      });
+      const dt = (performance.now() - t0) | 0;
+      self.postMessage({ id, mode: 'determined', dt, result });
+    } else {
+      const found = self.SudokuCore.findSolutions(puzzle);
+      const dt = (performance.now() - t0) | 0;
+      self.postMessage({
+        id,
+        mode: 'all',
+        dt,
+        solutions:      found.solutions,
+        reachedCap:     !!found.reachedCap,
+        invalidRegions: !!found.invalidRegions,
+        customTimeout:  !!found.customTimeout,
+      });
+    }
   } catch (err) {
-    self.postMessage({ id, error: String(err && err.stack || err) });
+    self.postMessage({ id, mode: reqMode, error: String(err && err.stack || err) });
   }
 };

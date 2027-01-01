@@ -444,6 +444,14 @@
         ? `自定义 JS 限制（未导出）：${customList.map(r => (r.name && r.name.trim()) || r.id).join('、')} — 请按规则代码自行遵守。`
         : `Custom JS constraints (not exported): ${customList.map(r => (r.name && r.name.trim()) || r.id).join(', ')} — apply the rules in the code yourself.`);
     }
+    /* Candidate-notes restrictions (per-cell digit allow-lists) have no
+       fpuzzles representation — call them out so players apply them. */
+    if (p.notes && Array.prototype.some.call(p.notes, v => !!v)) {
+      dropped.add('notes');
+      legend.push(lang === 'zh'
+        ? '笔记候选限制（未导出）：部分格子只允许填入指定的数字 — 请自行遵守。'
+        : 'Notes candidate restrictions (not exported): some cells only allow their noted digits — apply them yourself.');
+    }
     /* Outside-shape cells: paint an opaque grey underlay so the player
        reads them as "not part of the puzzle". Native fpuzzles renders
        `text[]` with a big filled square block character to achieve the

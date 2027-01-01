@@ -45,9 +45,16 @@
  *     sky:      { top:[N], bottom:[N], left:[N], right:[N] },  // 0 = no clue
  *     sandwich: { top:[N], bottom:[N], left:[N], right:[N] },  // 0 = no clue
  *     rainbow:  Int8Array(N*N),             // 0 = no color, 1..N = assigned color
+ *     notes:    Int32Array(N*N),            // 0 = unrestricted; otherwise a
+ *                                           // bitmask of the digits allowed in
+ *                                           // that cell (bit v-1 = digit v)
  *     flags:    { diagonal, antiKnight, antiKing, antiConsecutive },
  *     customRules: [{ id, name, code, enabled }, ...]  // user-authored JS rules
  *   }
+ *
+ * "notes" is a candidate restriction: a cell with notes may only be filled
+ * with one of the noted digits. It is enforced live (findConflicts), by the
+ * solver (findSolutions) and by the determined-cell analyzer (findDetermined).
  */
 /* Attach to `self` so this file loads in both a browser window (where
    self === window) AND inside a Web Worker (which has `self` but no
@@ -169,6 +176,9 @@ self.SudokuCore = (function () {
       sandwich: { top: new Uint8Array(cols), bottom: new Uint8Array(cols),
                   left: new Uint8Array(rows), right: new Uint8Array(rows) },
       rainbow:  new Int8Array(total),
+      /* Candidate-notes restriction: 0 = unrestricted, else a digit bitmask
+         of allowed values (bit v-1 = digit v). */
+      notes:    new Int32Array(total),
       flags:   { diagonal:false, antiKnight:false, antiKing:false, antiConsecutive:false, disjoint:false },
     };
     /* Deleted cells never carry a region — mark as -1. */
@@ -238,6 +248,7 @@ self.SudokuCore = (function () {
     const sandwich   = p.sandwich   || { top:new Uint8Array(nCols), bottom:new Uint8Array(nCols),
                                          left:new Uint8Array(nRows), right:new Uint8Array(nRows) };
     const rainbow    = p.rainbow    || new Int8Array(total);
+    const notes      = p.notes      || null;
     const wMin = whisperMin(N);
     const conflicts = new Set();
     const rowMaps  = Array.from({ length: nRows }, () => new Map());
@@ -264,6 +275,8 @@ self.SudokuCore = (function () {
       put(rowMaps[r], v, i);
       put(colMaps[c], v, i);
       putBox(regions[i], v, i);
+      /* Notes restriction: a filled cell must hold one of its noted digits. */
+      if (notes && notes[i] && !(notes[i] & (1 << (v - 1)))) conflicts.add(i);
       if (flags.diagonal && nRows === nCols) {
         if (r === c)             put(diag1, v, i);
         if (r + c === nRows - 1) put(diag2, v, i);
@@ -560,8 +573,39 @@ self.SudokuCore = (function () {
 
   /* ---------- Solver ---------- */
   const SOL_CAP = 200;
+  const CUSTOM_SOLVE_MS = 1500;
 
-  function findSolutions(p) {
+  function nowMs() {
+    return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  }
+
+  /* Build a solver engine for one puzzle: constraint lookup tables plus a
+     reusable depth-first search. The engine lets us run several searches over
+     the same puzzle without rebuilding the lookup tables, which is what makes
+     findDetermined() fast.
+
+     Returns one of:
+       { invalidRegions: true }  — the region layout is broken
+       { noSolution: true }      — rainbow partition or the given clues are
+                                   already inconsistent (the puzzle has no solution)
+       { engine }                — ready to search
+
+     engine.search({ maxSolutions, forbid, prefer, deadline }):
+       maxSolutions  stop after collecting this many solutions (default 1)
+       forbid        Int32Array(total) of per-cell digit bitmasks to exclude
+                     on top of the puzzle's notes (used by findDetermined to
+                     assert "cell i must not be v")
+       prefer        Uint8Array(total) reference grid: values that differ from
+                     the reference are tried first, so the first solution found
+                     tends to differ a lot from it (solution diversity)
+       deadline      absolute time on the nowMs() clock after which the search
+                     gives up; 0 = no deadline
+     Returns { solutions, timedOut, exhausted }. "exhausted" means the search
+     proved there are no further solutions beyond those returned.
+
+     A search always leaves the grid holding just the seeded givens again, so
+     searches can be chained. */
+  function buildEngine(p) {
     const { N, values, regions, cages, thermos, sky, flags } = p;
     const nRows = p.rows != null ? p.rows : N;
     const nCols = p.cols != null ? p.cols : N;
@@ -577,6 +621,7 @@ self.SudokuCore = (function () {
     const sandwich   = p.sandwich   || { top:new Uint8Array(nCols), bottom:new Uint8Array(nCols),
                                          left:new Uint8Array(nRows), right:new Uint8Array(nRows) };
     const rainbow    = p.rainbow    || new Int8Array(total);
+    const notes      = p.notes      || null;
     const wMin = whisperMin(N);
     /* Region count for the box mask arrays. On classic puzzles this is N;
        on irregular puzzles it's (existing cells / digits). */
@@ -586,7 +631,7 @@ self.SudokuCore = (function () {
       const r = regions[i];
       if (r >= regionCount) regionCount = r + 1;
     }
-    if (!regionsValid(p)) return { solutions: [], reachedCap: false, invalidRegions: true };
+    if (!regionsValid(p)) return { invalidRegions: true };
 
     /* Rainbow partition pre-check: each row/col/box may hold each non-zero
        color at most once. This depends only on the coloring, not on digits,
@@ -600,7 +645,7 @@ self.SudokuCore = (function () {
         const rb = rainbow[i]; if (!rb) continue;
         const r = (i / nCols) | 0, c = i % nCols;
         if (rowC[r].has(rb) || colC[c].has(rb) || boxC[regions[i]].has(rb)) {
-          return { solutions: [], reachedCap: false };
+          return { noSolution: true };
         }
         rowC[r].add(rb); colC[c].add(rb); boxC[regions[i]].add(rb);
       }
@@ -723,9 +768,21 @@ self.SudokuCore = (function () {
     function onDiag1(r, c) { return isSquare && r === c; }
     function onDiag2(r, c) { return isSquare && r + c === nRows - 1; }
 
+    /* ---- per-search knobs (read by candidates()/backtrack()) ---- */
+    let activeForbid = null;   /* Int32Array(total) temporary per-cell bans */
+    let preferVals = null;     /* Uint8Array(total) reference solution */
+    let maxSolutions = 1;
+    let deadline = 0;
+    let solutions = [];
+    let stop = false;
+    let timedOut = false;
+    let nodeCount = 0;
+
     /* Check-then-commit: verify every constraint, then mutate state. */
     function place(i, v) {
       const r = (i / nCols) | 0, c = i % nCols, b = regions[i], mb = bit(v);
+      /* Notes restriction: only the noted digits may be placed here. */
+      if (notes && notes[i] && !(notes[i] & mb)) return false;
       if (rowM[r] & mb) return false;
       if (colM[c] & mb) return false;
       if (b >= 0 && boxM[b] & mb) return false;
@@ -907,12 +964,16 @@ self.SudokuCore = (function () {
       if (rule.init) rule.init(B);
       customRules.push({ name: label, rule, B });
     }
+    const hasCustomValid = customRules.some(cr => !!cr.rule.valid);
 
     /* Seed the initial state; reject inconsistent givens up front. */
+    const clues = new Uint8Array(total);
+    for (let i = 0; i < total; i++) clues[i] = values[i] || 0;
     for (let i = 0; i < total; i++) {
       if (deleted[i]) continue;
-      const v = values[i]; if (!v) continue;
-      if (!place(i, v)) return { solutions: [], reachedCap: false };
+      const v = clues[i]; if (!v) continue;
+      if (v < 1 || v > N) return { noSolution: true };
+      if (!place(i, v)) return { noSolution: true };
     }
 
     /* Skyscraper / Sandwich post-fill check for a completed line. */
@@ -1061,7 +1122,12 @@ self.SudokuCore = (function () {
       for (const { plugin, handle } of activePlugins) {
         if (plugin.solverForbid) used = plugin.solverForbid(p, pluginCtx, handle, i, used);
       }
-      return (~used) & full;
+      /* Notes restriction (candidate allow-list) and per-search temporary
+         bans. Both are ANDed into the final allowed mask. */
+      let allow = full;
+      if (notes && notes[i]) allow &= notes[i] & full;
+      if (activeForbid) allow &= (~activeForbid[i]) & full;
+      return (~used) & allow & full;
     }
 
     /* Spectradoku: whenever the user has painted at least one color, we
@@ -1134,22 +1200,14 @@ self.SudokuCore = (function () {
       return search() ? cols : null;
     }
 
-    const solutions = [];
-    let reachedCap = false;
-    /* Board-level custom rules (valid() only) cannot prune during search —
-       the solver would have to enumerate plain completions and filter them,
-       which can run essentially forever on a sparse grid. Guard the whole
-       solve with a wall-clock budget whenever such a rule is present and
-       bail out with `customTimeout` instead of grinding. */
-    const hasCustomValid = customRules.some(cr => !!cr.rule.valid);
-    const nowMs = () => (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-    const customSolveStart = nowMs();
-    const CUSTOM_SOLVE_MS = 1500;
-    let customLeaf = 0;
-    let customTimeout = false;
-
+    /* Depth-first search for up to `maxSolutions` solutions. */
     function backtrack() {
-      if (reachedCap) return;
+      if (stop) return;
+      /* Wall-clock guard: checked every 512 search nodes so even a long
+         unsatisfiable branch gives up near the deadline. */
+      if (deadline && (++nodeCount & 511) === 0 && nowMs() > deadline) {
+        timedOut = true; stop = true; return;
+      }
       let best = -1, bestCnt = N + 1, bestMask = 0;
       for (let i = 0; i < total; i++) {
         if (deleted[i]) continue;
@@ -1163,11 +1221,6 @@ self.SudokuCore = (function () {
         /* Full grid. Skyscraper/Sandwich full-line checks already enforced
            along the way, but verify to be safe. Only meaningful on
            hole-free rectangles. */
-        if (hasCustomValid) {
-          if ((++customLeaf & 127) === 0 && nowMs() - customSolveStart > CUSTOM_SOLVE_MS) {
-            customTimeout = true; reachedCap = true; return;
-          }
-        }
         if (!hasHoles) {
           for (let r = 0; r < nRows; r++) {
             const row = [];
@@ -1186,7 +1239,6 @@ self.SudokuCore = (function () {
             if (sandwich.bottom && sandwich.bottom[c] && sandwichBetween(col.slice().reverse()) !== sandwich.bottom[c]) return;
           }
         }
-        if (solutions.length >= SOL_CAP) { reachedCap = true; return; }
         /* Custom JS rules: valid() filters complete grids. */
         for (const cr of customRules) {
           if (!cr.rule.valid) continue;
@@ -1204,23 +1256,259 @@ self.SudokuCore = (function () {
           if (!colorSnap) return;
         }
         solutions.push({ values: digitSnap, colors: colorSnap });
+        if (solutions.length >= maxSolutions) stop = true;
         return;
       }
       const r = (best / nCols) | 0, c = best % nCols;
-      let m = bestMask;
-      while (m && !reachedCap) {
+      /* Value order: normally ascending; with `prefer` set, the reference
+         value is tried last, so every other candidate is tried first. That
+         biases the search toward solutions that differ from the reference. */
+      const pv = preferVals ? preferVals[best] : 0;
+      const pvBit = pv ? bit(pv) : 0;
+      let m = bestMask & ~pvBit;
+      let phase = 0;
+      while (!stop) {
+        if (!m) {
+          if (phase === 0 && pvBit && (bestMask & pvBit)) { m = pvBit; phase = 1; }
+          else break;
+        }
         const b = m & -m;
+        m &= m - 1;
+        if (phase === 1) phase = 2;
         const v = Math.log2(b) + 1;
         if (skyOK(r, c, v) && place(best, v)) {
           backtrack();
           unplace(best, v);
         }
-        m &= m - 1;
       }
     }
 
-    backtrack();
-    return { solutions, reachedCap, customTimeout };
+    /* Run one search from the current (givens-only) state. */
+    function search(o) {
+      o = o || {};
+      solutions = [];
+      stop = false;
+      timedOut = false;
+      activeForbid = o.forbid || null;
+      preferVals = o.prefer || null;
+      maxSolutions = o.maxSolutions || 1;
+      deadline = o.deadline || 0;
+      nodeCount = 0;
+      backtrack();
+      const exhausted = !timedOut && solutions.length < maxSolutions;
+      activeForbid = null;
+      preferVals = null;
+      return { solutions, timedOut, exhausted };
+    }
+
+    return {
+      engine: {
+        total, N, nRows, nCols, deleted, clues, hasCustomValid,
+        search,
+        /* Live candidate count for cell i with the grid back at its seeded
+           state (used to order the determined-cell checks). */
+        candidateCount(i) { return pop(candidates(i)); },
+      },
+    };
+  }
+
+  function findSolutions(p) {
+    const built = buildEngine(p);
+    if (built.invalidRegions) return { solutions: [], reachedCap: false, invalidRegions: true };
+    if (built.noSolution) return { solutions: [], reachedCap: false };
+    const eng = built.engine;
+    /* Ask for one more than the cap so we can tell "exactly SOL_CAP" (a
+       complete enumeration) from "more solutions exist" (reachedCap). */
+    const r = eng.search({
+      maxSolutions: SOL_CAP + 1,
+      deadline: eng.hasCustomValid ? nowMs() + CUSTOM_SOLVE_MS : 0,
+    });
+    let solutions = r.solutions;
+    let reachedCap = false;
+    if (solutions.length > SOL_CAP) { solutions = solutions.slice(0, SOL_CAP); reachedCap = true; }
+    if (r.timedOut) reachedCap = true;
+    return { solutions, reachedCap, customTimeout: r.timedOut };
+  }
+
+  /* ---------- Determined-cell analysis ----------
+   *
+   * A cell is "determined" when EVERY solution of the current puzzle puts the
+   * same digit in it. Enumerating all solutions is hopeless on sparse puzzles,
+   * so this uses a solution-diversity approach instead:
+   *
+   *   1. Find up to two solutions (S1, S2). If there is only one, the puzzle
+   *      is unique and every cell is determined — done.
+   *   2. Cells where S1 and S2 differ are certainly NOT determined; compare
+   *      and discard them in one shot.
+   *   3. Run one "diverse" search that prefers values different from S1, so a
+   *      third solution can differ in even more cells; compare again.
+   *   4. For each cell still agreeing across the solutions found, ask the
+   *      solver for a solution with "this cell ≠ S1[cell]" (a temporary ban).
+   *      - SAT   → that solution proves the cell (and every other cell it
+   *                differs in) is not determined.
+   *      - UNSAT → the cell is truly determined.
+   *   5. When the time budget runs out, whatever is left stays "unknown" —
+   *      all reported determined/undetermined cells are still proven.
+   *
+   * Note this is exact: agreeing in two (or twenty) solutions is never taken
+   * as proof; only an exhausted UNSAT search marks a cell determined.
+   *
+   * Returns {
+   *   status: 'unique' | 'multiple' | 'none' | 'partial' | 'invalidRegions',
+   *   determined:    Uint8Array(total) 1 = forced in every solution,
+   *   values:        Uint8Array(total) the forced digit (0 elsewhere),
+   *   nonDetermined: Uint8Array(total) 1 = proven to vary between solutions,
+   *   unknown:       Uint8Array(total) 1 = not classified before timeout,
+   *   detCount, nonDetCount, unknownCount, total, elapsedMs, timedOut,
+   * }
+   *
+   * opts.budgetMs  wall-clock budget (default 10000 ms; 0 = unlimited)
+   * opts.onProgress optional callback({ checked, pending, detCount })
+   */
+  function findDetermined(p, opts) {
+    opts = opts || {};
+    const budget = opts.budgetMs != null ? opts.budgetMs : 10000;
+    const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+    const t0 = nowMs();
+    const N = p.N;
+    const nRows = p.rows != null ? p.rows : N;
+    const nCols = p.cols != null ? p.cols : N;
+    const total = nRows * nCols;
+    const deleted = p.deleted || new Uint8Array(total);
+    const determined = new Uint8Array(total);
+    const valuesOut = new Uint8Array(total);
+    const nonDet = new Uint8Array(total);
+    const unknown = new Uint8Array(total);
+
+    function finish(status, didTimeout) {
+      let det = 0, non = 0, unk = 0, live = 0;
+      for (let i = 0; i < total; i++) {
+        if (deleted[i]) continue;
+        live++;
+        if (determined[i]) det++;
+        else if (nonDet[i]) non++;
+        else unk++;
+      }
+      return {
+        status,
+        determined, values: valuesOut, nonDetermined: nonDet, unknown,
+        detCount: det, nonDetCount: non, unknownCount: unk,
+        /* `total` counts live (non-deleted) cells; the typed arrays above are
+           indexed by grid cell, length rows*cols. */
+        total: live, cells: total, elapsedMs: nowMs() - t0, timedOut: !!didTimeout,
+      };
+    }
+
+    const built = buildEngine(p);
+    if (built.invalidRegions) return finish('invalidRegions', false);
+    if (built.noSolution) return finish('none', false);
+    const eng = built.engine;
+    const deadline = budget > 0 ? t0 + budget : 0;
+
+    const markClues = () => {
+      for (let i = 0; i < total; i++) {
+        if (deleted[i]) continue;
+        if (eng.clues[i]) { determined[i] = 1; valuesOut[i] = eng.clues[i]; }
+      }
+    };
+    const markUnknown = () => {
+      for (let i = 0; i < total; i++) {
+        if (!deleted[i] && !determined[i] && !nonDet[i]) unknown[i] = 1;
+      }
+    };
+
+    /* Step 1: find up to two solutions in the normal search order. */
+    const r12 = eng.search({ maxSolutions: 2, deadline });
+    const sols = r12.solutions;
+    if (sols.length === 0) {
+      if (r12.timedOut) { markUnknown(); return finish('timeout', true); }
+      return finish('none', false);
+    }
+    const S1 = sols[0].values;
+    markClues();
+    if (sols.length === 1) {
+      if (r12.exhausted) {
+        /* Exactly one solution exists → every existing cell is determined. */
+        for (let i = 0; i < total; i++) {
+          if (deleted[i]) continue;
+          determined[i] = 1; valuesOut[i] = S1[i];
+        }
+        return finish('unique', false);
+      }
+      /* Second-solution search timed out: only the given clues are proven. */
+      markUnknown();
+      return finish('partial', true);
+    }
+    for (let i = 0; i < total; i++) {
+      if (!deleted[i] && sols[1].values[i] !== S1[i]) nonDet[i] = 1;
+    }
+
+    let timedOut = false;
+
+    /* Step 2: diversity pass — prefer values that differ from S1. Any cell
+       this second solution changes is also not determined. */
+    const pendingInit = [];
+    for (let i = 0; i < total; i++) {
+      if (!deleted[i] && !eng.clues[i] && !nonDet[i]) pendingInit.push(i);
+    }
+    if (pendingInit.length) {
+      const rDiv = eng.search({ maxSolutions: 1, prefer: S1, deadline });
+      if (rDiv.solutions.length) {
+        const S3 = rDiv.solutions[0].values;
+        for (let i = 0; i < total; i++) {
+          if (!deleted[i] && S3[i] !== S1[i]) nonDet[i] = 1;
+        }
+      } else if (rDiv.timedOut) {
+        timedOut = true;
+      }
+    }
+
+    /* Step 3: for every cell still agreeing with S1, try to refute it with a
+       solution that puts something else there. Order: cells with more live
+       candidates first, because a counterexample there tends to vary in
+       several pending cells at once. */
+    const pending = [];
+    for (let i = 0; i < total; i++) {
+      if (!deleted[i] && !eng.clues[i] && !nonDet[i]) pending.push(i);
+    }
+    if (pending.length) {
+      const candCount = new Uint16Array(total);
+      for (const i of pending) candCount[i] = eng.candidateCount(i);
+      pending.sort((a, b) => candCount[b] - candCount[a] || a - b);
+      const isPending = new Uint8Array(total);
+      for (const i of pending) isPending[i] = 1;
+      const forbid = new Int32Array(total);
+      let checked = 0;
+      for (const i of pending) {
+        if (!isPending[i]) continue;                 /* already refuted */
+        if (deadline && nowMs() > deadline) { timedOut = true; break; }
+        forbid[i] = 1 << (S1[i] - 1);
+        const r = eng.search({ maxSolutions: 1, forbid, prefer: S1, deadline });
+        forbid[i] = 0;
+        checked++;
+        if (r.timedOut) { timedOut = true; break; }
+        if (r.solutions.length) {
+          const S = r.solutions[0].values;
+          for (let j = 0; j < total; j++) {
+            if (!deleted[j] && S[j] !== S1[j]) { nonDet[j] = 1; isPending[j] = 0; }
+          }
+        } else {
+          /* Exhausted search with the "must differ" ban → cell is forced. */
+          determined[i] = 1; valuesOut[i] = S1[i]; isPending[i] = 0;
+        }
+        if (onProgress) {
+          let det = 0, non = 0;
+          for (let j = 0; j < total; j++) {
+            if (deleted[j]) continue;
+            if (determined[j]) det++; else if (nonDet[j]) non++;
+          }
+          try { onProgress({ checked, pending: pending.length, detCount: det, nonDetCount: non }); } catch (_) {}
+        }
+      }
+      for (let i = 0; i < total; i++) if (isPending[i]) unknown[i] = 1;
+    }
+
+    return finish(timedOut ? 'partial' : 'multiple', timedOut);
   }
 
   /* ---------- Serialize / deserialize (for load/share buttons) ----------
@@ -1281,6 +1569,7 @@ self.SudokuCore = (function () {
     if (p.xv       && p.xv.length)       out.xv      = p.xv;
     if (p.parity   && anyNonzero(p.parity))   out.parity  = [...p.parity];
     if (p.rainbow  && anyNonzero(p.rainbow))  out.rainbow = [...p.rainbow];
+    if (p.notes    && anyNonzero(p.notes))    out.notes   = [...p.notes];
     const sky      = compactSides(p.sky);      if (sky)      out.sky      = sky;
     const sandwich = compactSides(p.sandwich); if (sandwich) out.sandwich = sandwich;
     const flags = compactFlags(p.flags); if (flags) out.flags = flags;
@@ -1349,6 +1638,13 @@ self.SudokuCore = (function () {
     setSides(p.sky,      j.sky);
     setSides(p.sandwich, j.sandwich);
     if (j.rainbow && j.rainbow.length === total) p.rainbow.set(j.rainbow);
+    /* Notes: per-cell digit allow-lists (bit v-1 = digit v). Sanitize to the
+       current digit count so a hand-edited link can't smuggle stray bits. */
+    if (Array.isArray(j.notes)) {
+      const fullMask = (1 << digits) - 1;
+      const n = Math.min(total, j.notes.length);
+      for (let i = 0; i < n; i++) p.notes[i] = (Number(j.notes[i]) | 0) & fullMask;
+    }
     for (const plugin of pluginList()) {
       if (plugin.deserialize) plugin.deserialize(p, j);
     }
@@ -1532,7 +1828,7 @@ self.SudokuCore = (function () {
     digitToChar, charToDigit, isDigitKey,
     rectRegions, regionsValid, defaultDigits,
     newPuzzle, resize, whisperMin,
-    findConflicts, findSolutions,
+    findConflicts, findSolutions, findDetermined,
     serialize, deserialize,
     compileCustomRule, findCustomConflicts,
   };
