@@ -971,6 +971,10 @@ section {
   fill: var(--surface);
   stroke-width: 1.8;
 }
+/* Extreme-ends endpoint rings are outlines only (no fill) and a bit larger
+   than the base caps, so the digit inside the endpoint cell stays visible
+   through the ring. */
+.blk-svg .blk-cap.extreme { fill: none; stroke-width: 2; }
 .blk-svg .blk-cap.extreme.high { stroke: #d97706; }
 .blk-svg .blk-cap.extreme.low  { stroke: #6366f1; }
 .blk-svg .blk-tag {

@@ -3539,16 +3539,30 @@ window.SudokuApp = (function () {
     const drawLine = (path, cls, active) => {
       if (path.length < 1) return;
       const pts = path.map(centerOf);
+      const parts = cls.split(' ');
+      const family = parts[0];
+      const mode = parts[1] || '';
+      /* Extreme ends: stop the stroke at the endpoint rings instead of running
+         it through the endpoint cell centres, so the end digits are not
+         crossed by the line (they only sit inside an open ring). */
+      let strokePts = pts;
+      if (family === 'extreme' && pts.length >= 2) {
+        const R = size * 0.33;
+        strokePts = pts.map(p => [p[0], p[1]]);
+        const a = strokePts[0], b = strokePts[1];
+        const l1 = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+        strokePts[0] = [a[0] + (b[0] - a[0]) / l1 * R, a[1] + (b[1] - a[1]) / l1 * R];
+        const c2 = strokePts[strokePts.length - 1], d2 = strokePts[strokePts.length - 2];
+        const l2 = Math.hypot(d2[0] - c2[0], d2[1] - c2[1]) || 1;
+        strokePts[strokePts.length - 1] = [c2[0] + (d2[0] - c2[0]) / l2 * R, c2[1] + (d2[1] - c2[1]) / l2 * R];
+      }
       const pline = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
       pline.setAttribute('class', 'blk-line ' + cls + (active ? ' active' : ''));
-      pline.setAttribute('points', pts.map(p => p.join(',')).join(' '));
+      pline.setAttribute('points', strokePts.map(p => p.join(',')).join(' '));
       pline.setAttribute('stroke-width', size * 0.14);
       pline.setAttribute('stroke-linecap', 'round');
       pline.setAttribute('stroke-linejoin', 'round');
       svg.appendChild(pline);
-      const parts = cls.split(' ');
-      const family = parts[0];
-      const mode = parts[1] || '';
       if (family === 'between' || family === 'lockout' || family === 'extreme') {
         /* Endpoint markers: circle for between, diamond for lockout, ring for
            extreme ends (coloured by mode). */
@@ -3569,23 +3583,25 @@ window.SudokuApp = (function () {
               `${p[0]},${p[1]-R} ${p[0]+R},${p[1]} ${p[0]},${p[1]+R} ${p[0]-R},${p[1]}`);
             svg.appendChild(d);
           } else {
+            /* Extreme ends: an OPEN ring (transparent fill) around the cell's
+               digit so the endpoint value stays readable. */
             const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
             c.setAttribute('class', 'blk-cap extreme ' + mode);
             c.setAttribute('cx', p[0]);
             c.setAttribute('cy', p[1]);
-            c.setAttribute('r', size * 0.30);
+            c.setAttribute('r', size * 0.33);
             svg.appendChild(c);
           }
         }
         if (family === 'extreme') {
-          /* Mode tag near the first cell: ▲ = both ends higher, ▼ = both
-             ends lower. */
+          /* Mode tag tucked into the cell corner (outside the ring):
+             ▲ = both ends higher, ▼ = both ends lower. */
           const fr = (path[0] / nCols) | 0, fc = path[0] % nCols;
           const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
           t.setAttribute('class', 'blk-tag ' + mode);
-          t.setAttribute('x', fc * size + size * 0.1);
-          t.setAttribute('y', fr * size + size * 0.3);
-          t.setAttribute('font-size', Math.max(8, size * 0.26));
+          t.setAttribute('x', fc * size + size * 0.05);
+          t.setAttribute('y', fr * size + size * 0.22);
+          t.setAttribute('font-size', Math.max(8, size * 0.24));
           t.textContent = mode === 'low' ? '▼' : '▲';
           svg.appendChild(t);
         }
