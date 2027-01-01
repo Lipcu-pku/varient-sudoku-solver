@@ -1469,7 +1469,9 @@ window.SudokuApp = (function () {
      cells may step orthogonally or diagonally (like other lines). */
   function addArrowCell(i) { addArrowCellLight(i); }
   function addArrowCellLight(i) {
-    const N = state.puzzle.N;
+    const pz = state.puzzle;
+    const N = pz.N;
+    const nCols = pz.cols != null ? pz.cols : N;
     const d = state.arrowDraft;
     const arr = d.phase === 0 ? d.base : d.path;
     if (arr.length === 0) { arr.push(i); refreshPathOverlays(); return; }
@@ -1479,8 +1481,8 @@ window.SudokuApp = (function () {
     if (d.phase === 0 && d.path.indexOf(i) !== -1) return;
     if (d.phase === 1 && d.base.indexOf(i) !== -1) return;
     const prev = arr[arr.length - 1];
-    const dr = Math.abs(((i / N) | 0) - ((prev / N) | 0));
-    const dc = Math.abs((i % N) - (prev % N));
+    const dr = Math.abs(((i / nCols) | 0) - ((prev / nCols) | 0));
+    const dc = Math.abs((i % nCols) - (prev % nCols));
     if (d.phase === 0) {
       /* Base pill: orthogonal only, max 3 cells so it stays a short number. */
       if (dr + dc === 1 && arr.length < 3) { arr.push(i); refreshPathOverlays(); }
@@ -1518,11 +1520,14 @@ window.SudokuApp = (function () {
      mark sits at the intersection (r+1, c+1). Clicking the same intersection
      again clears it. Rejects placements at the grid's bottom or right edge. */
   function handleQuadClick(i) {
-    const N = state.puzzle.N;
-    const r = (i / N) | 0, c = i % N;
+    const pz = state.puzzle;
+    const N = pz.N;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
+    const r = (i / nCols) | 0, c = i % nCols;
     /* The mark's corner is (r+1, c+1). Must be strictly inside the grid. */
     const qr = r + 1, qc = c + 1;
-    if (qr <= 0 || qr >= N || qc <= 0 || qc >= N) return;
+    if (qr <= 0 || qr >= nRows || qc <= 0 || qc >= nCols) return;
     const digits = parseQuadDigits(state.quadDraft.digits, N);
     if (!digits.length) return;
     const list = state.puzzle.quadruples;
@@ -1797,8 +1802,10 @@ window.SudokuApp = (function () {
 
   /* ---------- Column / Row Index tools ---------- */
   function fillIndexPanelShared(p, arrayKey, labelObj) {
-    const N = state.puzzle.N;
-    const arr = state.puzzle[arrayKey] || new Int8Array(N * N);
+    const pz = state.puzzle;
+    const N = pz.N;
+    const totalCells = pz.values.length;
+    const arr = pz[arrayKey] || new Int8Array(totalCells);
     let total = 0;
     for (let i = 0; i < arr.length; i++) if (arr[i]) total++;
     p.appendChild(el('span', null,
@@ -2255,7 +2262,7 @@ window.SudokuApp = (function () {
 
   /* ---------- Count-Circle panel ---------- */
   function fillCountCirclePanel(p) {
-    const cc = state.puzzle.countCircles || new Int8Array(state.puzzle.N * state.puzzle.N);
+    const cc = state.puzzle.countCircles || new Int8Array(state.puzzle.values.length);
     let total = 0;
     for (let i = 0; i < cc.length; i++) if (cc[i]) total++;
     p.appendChild(el('span', null,
@@ -2707,17 +2714,20 @@ window.SudokuApp = (function () {
   const CAGE_PAD = 3;
 
   function drawCages() {
-    const { N, cages } = state.puzzle;
+    const pz = state.puzzle;
+    const { N, cages } = pz;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
     const grid = state.dom.grid;
     grid.querySelectorAll('.cage-svg').forEach(n => n.remove());
 
     const size = state.dom.cellSize;
-    const total = N * size;
+    const W = nCols * size, H = nRows * size;
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'cage-svg');
-    svg.setAttribute('width', total);
-    svg.setAttribute('height', total);
-    svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
 
     /* Finalized cages. */
     cages.forEach(cage => {
@@ -2761,30 +2771,34 @@ window.SudokuApp = (function () {
      Interior shared edges get no border, so the group renders as one region. */
   function applySelEdges(cells) {
     if (!cells || !cells.length) return;
-    const N = state.puzzle.N;
-    const inSet = new Uint8Array(N * N);
-    for (const i of cells) inSet[i] = 1;
+    const pz = state.puzzle;
+    const N = pz.N;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
+    const total = nRows * nCols;
+    const inSet = new Uint8Array(total);
+    for (const i of cells) if (i >= 0 && i < total) inSet[i] = 1;
     for (const i of cells) {
       const cell = state.dom.cells[i]; if (!cell) continue;
-      const r = (i / N) | 0, c = i % N;
+      const r = (i / nCols) | 0, c = i % nCols;
       cell.classList.add('sel');
-      if (r === 0     || !inSet[i - N]) cell.classList.add('sel-t');
-      if (r === N - 1 || !inSet[i + N]) cell.classList.add('sel-b');
-      if (c === 0     || !inSet[i - 1]) cell.classList.add('sel-l');
-      if (c === N - 1 || !inSet[i + 1]) cell.classList.add('sel-r');
+      if (r === 0        || !inSet[i - nCols]) cell.classList.add('sel-t');
+      if (r === nRows - 1 || !inSet[i + nCols]) cell.classList.add('sel-b');
+      if (c === 0        || !inSet[i - 1])     cell.classList.add('sel-l');
+      if (c === nCols - 1 || !inSet[i + 1])    cell.classList.add('sel-r');
     }
   }
 
   function addCageSum(svg, cells, S, sum, kind) {
-    const { N } = state.puzzle;
+    const nCols = state.puzzle.cols != null ? state.puzzle.cols : state.puzzle.N;
     /* Anchor = top-most, left-most cell of the cage. */
     let anchor = cells[0];
     for (const i of cells) {
-      const r = (i / N) | 0, c = i % N;
-      const ar = (anchor / N) | 0, ac = anchor % N;
+      const r = (i / nCols) | 0, c = i % nCols;
+      const ar = (anchor / nCols) | 0, ac = anchor % nCols;
       if (r < ar || (r === ar && c < ac)) anchor = i;
     }
-    const ar = (anchor / N) | 0, ac = anchor % N;
+    const ar = (anchor / nCols) | 0, ac = anchor % nCols;
     const fs = Math.max(9, Math.round(S * 0.28));
     const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
     t.setAttribute('class', 'sum' + (kind ? ' ' + kind : ''));
@@ -2803,16 +2817,20 @@ window.SudokuApp = (function () {
      the boundary must dip inward to close). */
   function addCageOutline(svg, cells, S, kind) {
     if (!cells.length) return;
-    const { N } = state.puzzle;
-    const inCage = new Uint8Array(N * N);
-    for (const i of cells) inCage[i] = 1;
-    const has = (r, c) => (r >= 0 && r < N && c >= 0 && c < N && inCage[r * N + c]);
+    const pz = state.puzzle;
+    const N = pz.N;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
+    const total = nRows * nCols;
+    const inCage = new Uint8Array(total);
+    for (const i of cells) if (i >= 0 && i < total) inCage[i] = 1;
+    const has = (r, c) => (r >= 0 && r < nRows && c >= 0 && c < nCols && inCage[r * nCols + c]);
     const P = CAGE_PAD;
     const segments = [];
     const push = (x1, y1, x2, y2) => segments.push([x1, y1, x2, y2]);
 
     for (const idx of cells) {
-      const r = (idx / N) | 0, c = idx % N;
+      const r = (idx / nCols) | 0, c = idx % nCols;
       const x0 = c * S, y0 = r * S, x1 = x0 + S, y1 = y0 + S;
 
       /* Top edge is a boundary when the cell above isn't in the cage. */
@@ -2845,8 +2863,8 @@ window.SudokuApp = (function () {
     /* Concave-corner closures. For every interior vertex where exactly 3 of
        the 4 surrounding cells are in the cage, add the two short segments
        that bridge the boundary around the missing cell. */
-    for (let vr = 1; vr < N; vr++) {
-      for (let vc = 1; vc < N; vc++) {
+    for (let vr = 1; vr < nRows; vr++) {
+      for (let vc = 1; vc < nCols; vc++) {
         const A = has(vr - 1, vc - 1), B = has(vr - 1, vc);
         const C = has(vr, vc - 1),     D = has(vr, vc);
         const count = A + B + C + D;
@@ -2882,9 +2900,12 @@ window.SudokuApp = (function () {
   }
 
   function drawThermos() {
-    const { N, thermos } = state.puzzle;
+    const pz = state.puzzle;
+    const { N, thermos } = pz;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
     const size = state.dom.cellSize;
-    const total = N * size;
+    const W = nCols * size, H = nRows * size;
     /* Remove old overlays. */
     const grid = state.dom.grid;
     grid.querySelectorAll('.thermo-svg').forEach(n => n.remove());
@@ -2893,11 +2914,11 @@ window.SudokuApp = (function () {
       if (path.length === 0) return;
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       svg.setAttribute('class', 'thermo-svg');
-      svg.setAttribute('width', total);
-      svg.setAttribute('height', total);
-      svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+      svg.setAttribute('width', W);
+      svg.setAttribute('height', H);
+      svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
       const centers = path.map(i => {
-        const r = (i / N) | 0, c = i % N;
+        const r = (i / nCols) | 0, c = i % nCols;
         return [c * size + size / 2, r * size + size / 2];
       });
       /* Bulb + stem sit inside one <g> so the group's opacity applies to the
@@ -2945,22 +2966,25 @@ window.SudokuApp = (function () {
   };
 
   function drawLines() {
-    const { N, whispers, regionSums, modulars, renbans, palindromes, entropics, parityLines } = state.puzzle;
+    const pz = state.puzzle;
+    const { N, whispers, regionSums, modulars, renbans, palindromes, entropics, parityLines } = pz;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
     const size = state.dom.cellSize;
-    const total = N * size;
+    const W = nCols * size, H = nRows * size;
     const grid = state.dom.grid;
     grid.querySelectorAll('.line-svg').forEach(n => n.remove());
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'line-svg');
-    svg.setAttribute('width', total);
-    svg.setAttribute('height', total);
-    svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
 
     const drawOne = (cls, path, active, tagText) => {
       if (path.length < 1) return;
       const pts = path.map(i => {
-        const r = (i / N) | 0, c = i % N;
+        const r = (i / nCols) | 0, c = i % nCols;
         return `${c * size + size / 2},${r * size + size / 2}`;
       }).join(' ');
       const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
@@ -2974,7 +2998,7 @@ window.SudokuApp = (function () {
          identifiable even when colors overlap. Whisper lines use a two-char
          condition tag instead of the generic "W" (e.g. ≥5 / ≤2). */
       const first = path[0];
-      const fr = (first / N) | 0, fc = first % N;
+      const fr = (first / nCols) | 0, fc = first % nCols;
       const tag = tagText != null ? tagText : (LINE_TAG_GLYPH[cls] || '');
       const multi = tag.length > 1;
       const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
@@ -3017,25 +3041,28 @@ window.SudokuApp = (function () {
   /* Arrows overlay. Each arrow has a pill-shaped base at its head cells
      and a shaft polyline with an arrowhead at the tip. */
   function drawArrows() {
-    const { N, arrows } = state.puzzle;
+    const pz = state.puzzle;
+    const { N, arrows } = pz;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
     const size = state.dom.cellSize;
-    const total = N * size;
+    const W = nCols * size, H = nRows * size;
     const grid = state.dom.grid;
     grid.querySelectorAll('.arrow-svg').forEach(n => n.remove());
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'arrow-svg');
-    svg.setAttribute('width', total);
-    svg.setAttribute('height', total);
-    svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
 
     const drawOne = (base, path, active) => {
       const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
       g.setAttribute('class', 'arrow-group' + (active ? ' active' : ''));
       /* Base pill: rounded rectangle spanning the base cells. */
       if (base.length) {
-        const rs = base.map(i => (i / N) | 0);
-        const cs = base.map(i => i % N);
+        const rs = base.map(i => (i / nCols) | 0);
+        const cs = base.map(i => i % nCols);
         const r0 = Math.min(...rs), r1 = Math.max(...rs);
         const c0 = Math.min(...cs), c1 = Math.max(...cs);
         const pad = size * 0.14;
@@ -3059,7 +3086,7 @@ window.SudokuApp = (function () {
       if (path.length) {
         const anchor = base.length ? base[base.length - 1] : path[0];
         const centerOf = i => {
-          const r = (i / N) | 0, c = i % N;
+          const r = (i / nCols) | 0, c = i % nCols;
           return [c * size + size / 2, r * size + size / 2];
         };
         const anchorC = centerOf(anchor);
@@ -3117,18 +3144,21 @@ window.SudokuApp = (function () {
   /* Quadruple overlay. A small circle sits at the intersection of 4 cells
      with up to 4 required digits laid out around its centre. */
   function drawQuadruples() {
-    const { N, quadruples } = state.puzzle;
+    const pz = state.puzzle;
+    const { N, quadruples } = pz;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
     const size = state.dom.cellSize;
-    const total = N * size;
+    const W = nCols * size, H = nRows * size;
     const grid = state.dom.grid;
     grid.querySelectorAll('.quad-svg').forEach(n => n.remove());
     if (!quadruples.length) return;
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'quad-svg');
-    svg.setAttribute('width', total);
-    svg.setAttribute('height', total);
-    svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
 
     for (const q of quadruples) {
       const cx = q.c * size, cy = q.r * size;
@@ -3164,21 +3194,24 @@ window.SudokuApp = (function () {
      edge between two orthogonally-adjacent cells. White dots have a filled
      white body with a dark rim; black dots are solid dark with a light rim. */
   function drawKropki() {
-    const { N, kropki } = state.puzzle;
+    const pz = state.puzzle;
+    const { N, kropki } = pz;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
     const size = state.dom.cellSize;
-    const total = N * size;
+    const W = nCols * size, H = nRows * size;
     const grid = state.dom.grid;
     grid.querySelectorAll('.kropki-svg').forEach(n => n.remove());
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'kropki-svg');
-    svg.setAttribute('width', total);
-    svg.setAttribute('height', total);
-    svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
 
     for (const d of kropki) {
-      const [ar, ac] = [(d.a / N) | 0, d.a % N];
-      const [br, bc] = [(d.b / N) | 0, d.b % N];
+      const [ar, ac] = [(d.a / nCols) | 0, d.a % nCols];
+      const [br, bc] = [(d.b / nCols) | 0, d.b % nCols];
       const cx = ((ac + bc) / 2 + 0.5) * size;
       const cy = ((ar + br) / 2 + 0.5) * size;
       const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
@@ -3193,9 +3226,9 @@ window.SudokuApp = (function () {
 
   /* Shared helper: for two orthogonally-adjacent cells a<b, return the
      midpoint of their shared edge and the neighbour orientation. */
-  function edgeMidpoint(a, b, N, size) {
-    const [ar, ac] = [(a / N) | 0, a % N];
-    const [br, bc] = [(b / N) | 0, b % N];
+  function edgeMidpoint(a, b, nCols, size) {
+    const [ar, ac] = [(a / nCols) | 0, a % nCols];
+    const [br, bc] = [(b / nCols) | 0, b % nCols];
     const cx = ((ac + bc) / 2 + 0.5) * size;
     const cy = ((ar + br) / 2 + 0.5) * size;
     const horizontal = ar === br;   /* pair lies on a horizontal neighbour edge */
@@ -3206,26 +3239,29 @@ window.SudokuApp = (function () {
      a<b so it points at a; 'gt' means a>b so it points at b). Rotated to
      lie on the shared edge; drawn as an SVG polyline in accent color. */
   function drawCompare() {
-    const { N, compare } = state.puzzle;
+    const pz = state.puzzle;
+    const { N, compare } = pz;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
     const size = state.dom.cellSize;
-    const total = N * size;
+    const W = nCols * size, H = nRows * size;
     const grid = state.dom.grid;
     grid.querySelectorAll('.compare-svg').forEach(n => n.remove());
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'compare-svg');
-    svg.setAttribute('width', total);
-    svg.setAttribute('height', total);
-    svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
 
     for (const d of compare) {
-      const em = edgeMidpoint(d.a, d.b, N, size);
+      const em = edgeMidpoint(d.a, d.b, nCols, size);
       /* Which cell is smaller? point the chevron at it. */
       const smaller = d.kind === 'lt' ? d.a : d.b;
-      const [sr, sc] = [(smaller / N) | 0, smaller % N];
+      const [sr, sc] = [(smaller / nCols) | 0, smaller % nCols];
       const [or, oc] = smaller === d.a
-        ? [(d.b / N) | 0, d.b % N]
-        : [(d.a / N) | 0, d.a % N];
+        ? [(d.b / nCols) | 0, d.b % nCols]
+        : [(d.a / nCols) | 0, d.a % nCols];
       /* Direction from the edge midpoint toward the SMALLER cell. */
       const dx = Math.sign(sc - oc);   /* -1 (left) or +1 (right) or 0 */
       const dy = Math.sign(sr - or);   /* -1 (up)   or +1 (down)  or 0 */
@@ -3258,20 +3294,23 @@ window.SudokuApp = (function () {
 
   /* XV clues: "X" or "V" text on the shared edge. */
   function drawXV() {
-    const { N, xv } = state.puzzle;
+    const pz = state.puzzle;
+    const { N, xv } = pz;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
     const size = state.dom.cellSize;
-    const total = N * size;
+    const W = nCols * size, H = nRows * size;
     const grid = state.dom.grid;
     grid.querySelectorAll('.xv-svg').forEach(n => n.remove());
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'xv-svg');
-    svg.setAttribute('width', total);
-    svg.setAttribute('height', total);
-    svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
 
     for (const d of xv) {
-      const em = edgeMidpoint(d.a, d.b, N, size);
+      const em = edgeMidpoint(d.a, d.b, nCols, size);
       const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
       t.setAttribute('class', 'xv-mark ' + d.kind);
       t.setAttribute('x', em.cx);
@@ -3303,18 +3342,21 @@ window.SudokuApp = (function () {
      arrow is a short segment plus arrowhead pointing into the grid, with the
      sum rendered next to the arrow's tail. */
   function drawLittleKillers() {
-    const N = state.puzzle.N;
-    const lks = state.puzzle.littleKillers || [];
+    const pz = state.puzzle;
+    const N = pz.N;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
+    const lks = pz.littleKillers || [];
     const size = state.dom.cellSize;
-    const total = N * size;
+    const W = nCols * size, H = nRows * size;
     const grid = state.dom.grid;
     grid.querySelectorAll('.lk-svg').forEach(n => n.remove());
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'lk-svg');
-    svg.setAttribute('width', total);
-    svg.setAttribute('height', total);
-    svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
 
     const OUT = size * 0.55;   /* distance outside grid for arrow tail */
 
@@ -3322,10 +3364,10 @@ window.SudokuApp = (function () {
       /* Returns the entry-cell centre + a unit vector pointing INTO the grid
          (opposite of the arrow's tail direction). */
       let ax, ay, ux, uy;
-      if (side === 'top')    { ax = (idx + 0.5) * size; ay = 0;          ux = 0;  uy = 1; }
-      else if (side === 'bottom') { ax = (idx + 0.5) * size; ay = total; ux = 0;  uy = -1; }
-      else if (side === 'left')   { ax = 0; ay = (idx + 0.5) * size;     ux = 1;  uy = 0; }
-      else                        { ax = total; ay = (idx + 0.5) * size; ux = -1; uy = 0; }
+      if (side === 'top')    { ax = (idx + 0.5) * size; ay = 0;  ux = 0;  uy = 1; }
+      else if (side === 'bottom') { ax = (idx + 0.5) * size; ay = H; ux = 0;  uy = -1; }
+      else if (side === 'left')   { ax = 0; ay = (idx + 0.5) * size; ux = 1;  uy = 0; }
+      else                        { ax = W; ay = (idx + 0.5) * size; ux = -1; uy = 0; }
       return { ax, ay, ux, uy };
     }
     function dirVec(dir) {
@@ -3346,8 +3388,8 @@ window.SudokuApp = (function () {
         /* Corner anchor — the arrow sits diagonally outside a grid vertex and
            points at the corner-to-corner diagonal (main / anti). The head tip
            lands on the vertex itself, keeping the digit area clear. */
-        const vx = (lk.side === 'tl' || lk.side === 'bl') ? 0 : total;
-        const vy = (lk.side === 'tl' || lk.side === 'tr') ? 0 : total;
+        const vx = (lk.side === 'tl' || lk.side === 'bl') ? 0 : W;
+        const vy = (lk.side === 'tl' || lk.side === 'tr') ? 0 : H;
         tailX = vx - nx * OUT;
         tailY = vy - ny * OUT;
         tipX = vx;
@@ -3410,10 +3452,14 @@ window.SudokuApp = (function () {
      Always visible (not just while the tool is active) so users see which
      cells participate. */
   function drawIndexCells() {
-    const N = state.puzzle.N;
-    const col = state.puzzle.colIndex || new Int8Array(N * N);
-    const row = state.puzzle.rowIndex || new Int8Array(N * N);
-    for (let i = 0; i < N * N; i++) {
+    const pz = state.puzzle;
+    const N = pz.N;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
+    const total = nRows * nCols;
+    const col = pz.colIndex || new Int8Array(total);
+    const row = pz.rowIndex || new Int8Array(total);
+    for (let i = 0; i < total; i++) {
       const c = state.dom.cells[i]; if (!c) continue;
       c.classList.remove('col-index', 'row-index');
       if (col[i]) c.classList.add('col-index');
@@ -3424,26 +3470,29 @@ window.SudokuApp = (function () {
   /* Hitpoint per-cell arrows: 8 possible directions, drawn as small
      arrowheads around the cell centre. */
   function drawHitpointArrows() {
-    const N = state.puzzle.N;
-    const list = state.puzzle.hitpoints || [];
+    const pz = state.puzzle;
+    const N = pz.N;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
+    const list = pz.hitpoints || [];
     const size = state.dom.cellSize;
-    const total = N * size;
+    const W = nCols * size, H = nRows * size;
     const grid = state.dom.grid;
     grid.querySelectorAll('.hp-svg').forEach(n => n.remove());
     if (!list.length) return;
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'hp-svg');
-    svg.setAttribute('width', total);
-    svg.setAttribute('height', total);
-    svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
 
     const DIRS = self.HitpointHelpers ? self.HitpointHelpers.DIRS : [
       [-1,0],[-1,1],[0,1],[1,1],[1,0],[1,-1],[0,-1],[-1,-1],
     ];
 
     for (const hp of list) {
-      const r = (hp.cell / N) | 0, c = hp.cell % N;
+      const r = (hp.cell / nCols) | 0, c = hp.cell % nCols;
       const cx = c * size + size / 2, cy = r * size + size / 2;
       for (let d = 0; d < 8; d++) {
         if (!(hp.dirs & (1 << d))) continue;
@@ -3539,10 +3588,13 @@ window.SudokuApp = (function () {
      replace earlier tints on shared cells; the outlines still show the
      boundary of each separately. */
   function drawExtraRegions() {
-    const { N } = state.puzzle;
-    const list = state.puzzle.extraRegions || [];
+    const pz = state.puzzle;
+    const N = pz.N;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
+    const list = pz.extraRegions || [];
     const size = state.dom.cellSize;
-    const total = N * size;
+    const W = nCols * size, H = nRows * size;
     const grid = state.dom.grid;
     grid.querySelectorAll('.er-svg').forEach(n => n.remove());
     /* Reset per-cell tint. */
@@ -3572,9 +3624,9 @@ window.SudokuApp = (function () {
     /* SVG outlines for both saved regions and the draft. */
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'er-svg');
-    svg.setAttribute('width', total);
-    svg.setAttribute('height', total);
-    svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
     list.forEach(er => {
       addCageOutline(svg, er.cells, size, 'extra-region');
     });
@@ -3586,21 +3638,24 @@ window.SudokuApp = (function () {
 
   /* Count-circle overlay: draw an outlined circle inside each marked cell. */
   function drawCountCircles() {
-    const N = state.puzzle.N;
-    const cc = state.puzzle.countCircles;
+    const pz = state.puzzle;
+    const N = pz.N;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
+    const cc = pz.countCircles;
     const size = state.dom.cellSize;
-    const total = N * size;
+    const W = nCols * size, H = nRows * size;
     const grid = state.dom.grid;
     grid.querySelectorAll('.cc-svg').forEach(n => n.remove());
     if (!cc) return;
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'cc-svg');
-    svg.setAttribute('width', total);
-    svg.setAttribute('height', total);
-    svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
     for (let i = 0; i < cc.length; i++) {
       if (!cc[i]) continue;
-      const r = (i / N) | 0, c = i % N;
+      const r = (i / nCols) | 0, c = i % nCols;
       const cx = c * size + size / 2, cy = r * size + size / 2;
       const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
       circle.setAttribute('class', 'cc-ring');
@@ -3615,9 +3670,12 @@ window.SudokuApp = (function () {
   /* Slow-thermo overlay — same shape as thermometer but with a distinct
      stroke color so users can tell them apart. */
   function drawSlowThermos() {
-    const { N, slowThermos } = state.puzzle;
+    const pz = state.puzzle;
+    const { N, slowThermos } = pz;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
     const size = state.dom.cellSize;
-    const total = N * size;
+    const W = nCols * size, H = nRows * size;
     const grid = state.dom.grid;
     grid.querySelectorAll('.slow-svg').forEach(n => n.remove());
     const list = slowThermos || [];
@@ -3625,16 +3683,16 @@ window.SudokuApp = (function () {
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'slow-svg');
-    svg.setAttribute('width', total);
-    svg.setAttribute('height', total);
-    svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
 
     const drawOne = (path, active) => {
       if (!path.length) return;
       const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
       g.setAttribute('class', 'slow-group' + (active ? ' active' : ''));
       const centers = path.map(i => {
-        const r = (i / N) | 0, c = i % N;
+        const r = (i / nCols) | 0, c = i % nCols;
         return [c * size + size / 2, r * size + size / 2];
       });
       const bulb = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
@@ -3783,9 +3841,13 @@ window.SudokuApp = (function () {
   /* Pencilmark overlay: only rendered when state.pencilmarkOn is true and
      stats have been computed. */
   function drawPencilmarks() {
-    const N = state.puzzle.N;
+    const pz = state.puzzle;
+    const N = pz.N;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
+    const totalCells = nRows * nCols;
     const size = state.dom.cellSize;
-    const total = N * size;
+    const W = nCols * size, H = nRows * size;
     const grid = state.dom.grid;
     grid.querySelectorAll('.pm-svg').forEach(n => n.remove());
     /* Clear any pm-confirmed classes from cells regardless of state. */
@@ -3794,16 +3856,16 @@ window.SudokuApp = (function () {
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'pm-svg');
-    svg.setAttribute('width', total);
-    svg.setAttribute('height', total);
-    svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
 
     const { freq, solCount } = state.pencilmarkStats;
     const rowsForN = Math.ceil(Math.sqrt(N));
     const colsForN = Math.ceil(N / rowsForN);
 
-    for (let i = 0; i < N * N; i++) {
-      if (state.puzzle.values[i]) continue;   /* givens already show */
+    for (let i = 0; i < totalCells; i++) {
+      if (pz.values[i]) continue;   /* givens already show */
       const offs = i * (N + 1);
       /* Count non-zero digits + find max freq. */
       let distinct = 0, singleV = 0, maxF = 0;
@@ -3812,7 +3874,7 @@ window.SudokuApp = (function () {
         if (f > 0) { distinct++; singleV = v; if (f > maxF) maxF = f; }
       }
       if (distinct === 0) continue;
-      const r = (i / N) | 0, c = i % N;
+      const r = (i / nCols) | 0, c = i % nCols;
       if (distinct === 1) {
         /* Confirmed value across every solution — mark the cell + drop the
            digit in as a green placeholder. */
@@ -4175,12 +4237,14 @@ window.SudokuApp = (function () {
   function addThermoCell(i) { addThermoCellLight(i); }
   function addThermoCellLight(i) {
     const arr = state.thermoDraft.cells;
-    const N = state.puzzle.N;
+    const pz = state.puzzle;
+    const N = pz.N;
+    const nCols = pz.cols != null ? pz.cols : N;
     if (arr.length === 0) { arr.push(i); refreshPathOverlays(); return; }
     if (arr[arr.length - 1] === i) return;
     const prev = arr[arr.length - 1];
-    const dr = Math.abs(((i / N) | 0) - ((prev / N) | 0));
-    const dc = Math.abs((i % N) - (prev % N));
+    const dr = Math.abs(((i / nCols) | 0) - ((prev / nCols) | 0));
+    const dc = Math.abs((i % nCols) - (prev % nCols));
     if (dr <= 1 && dc <= 1 && (dr + dc) > 0 && arr.indexOf(i) === -1) {
       arr.push(i);
       refreshPathOverlays();
@@ -4197,10 +4261,10 @@ window.SudokuApp = (function () {
     const arr = state.lineDraft.cells;
     if (arr.length === 0) { arr.push(i); refreshPathOverlays(); return; }
     if (arr[arr.length - 1] === i) return;
-    const N = state.puzzle.N;
+    const nCols = state.puzzle.cols != null ? state.puzzle.cols : state.puzzle.N;
     const prev = arr[arr.length - 1];
-    const dr = Math.abs(((i / N) | 0) - ((prev / N) | 0));
-    const dc = Math.abs((i % N) - (prev % N));
+    const dr = Math.abs(((i / nCols) | 0) - ((prev / nCols) | 0));
+    const dc = Math.abs((i % nCols) - (prev % nCols));
     if (dr <= 1 && dc <= 1 && (dr + dc) > 0 && arr.indexOf(i) === -1) {
       arr.push(i);
       refreshPathOverlays();
@@ -4239,10 +4303,10 @@ window.SudokuApp = (function () {
       rebuild();
       return;
     }
-    const N = state.puzzle.N;
+    const nCols = state.puzzle.cols != null ? state.puzzle.cols : state.puzzle.N;
     const a = state.kropkiFirst, b = i;
-    const dr = Math.abs(((a / N) | 0) - ((b / N) | 0));
-    const dc = Math.abs((a % N) - (b % N));
+    const dr = Math.abs(((a / nCols) | 0) - ((b / nCols) | 0));
+    const dc = Math.abs((a % nCols) - (b % nCols));
     if (dr + dc !== 1) {
       /* Non-adjacent → restart selection from the new cell. */
       state.kropkiFirst = i;
@@ -4274,10 +4338,10 @@ window.SudokuApp = (function () {
   function handleEdgePairClick(i, listKey, firstKey, kindKey, directed, redraw) {
     if (state[firstKey] === -1) { state[firstKey] = i; rebuild(); return; }
     if (state[firstKey] === i)  { state[firstKey] = -1; rebuild(); return; }
-    const N = state.puzzle.N;
+    const nCols = state.puzzle.cols != null ? state.puzzle.cols : state.puzzle.N;
     const a0 = state[firstKey], b0 = i;
-    const dr = Math.abs(((a0 / N) | 0) - ((b0 / N) | 0));
-    const dc = Math.abs((a0 % N) - (b0 % N));
+    const dr = Math.abs(((a0 / nCols) | 0) - ((b0 / nCols) | 0));
+    const dc = Math.abs((a0 % nCols) - (b0 % nCols));
     if (dr + dc !== 1) { state[firstKey] = i; rebuild(); return; }
     const list = state.puzzle[listKey];
     const kind = state[kindKey];
@@ -4537,11 +4601,16 @@ window.SudokuApp = (function () {
   let solverActiveId = 0;
 
   function spawnSolver() {
-    solver = new Worker('solver-worker.js');
-    solver.onmessage = onSolverMessage;
-    solver.onerror   = e => {
+    const w = new Worker('solver-worker.js');
+    solver = w;
+    w.onmessage = onSolverMessage;
+    w.onerror   = e => {
       /* Worker crashed — surface it, then let the next request lazily
-         respawn. Don't try to recover this specific solve. */
+         respawn. Don't try to recover this specific solve.
+         Ignore errors from a worker we have already replaced: terminating a
+         worker that is still loading its importScripts() fires an error event
+         ("Failed to load ...") even though this was an intentional cancel. */
+      if (solver !== w) return;
       console.error('solver-worker error', e);
       solverBusy = false;
       solver = null;
@@ -4550,14 +4619,23 @@ window.SudokuApp = (function () {
     };
   }
 
+  /* Stop the current worker without letting its late events touch the UI. */
+  function terminateSolverWorker() {
+    if (!solver) return;
+    const w = solver;
+    solver = null;
+    solverBusy = false;
+    try {
+      w.onmessage = null;
+      w.onerror = null;
+      w.terminate();
+    } catch (_) {}
+  }
+
   function postSolve(triggeredByLive) {
     /* If a solve is already running, kill the worker so its result
        never lands. The freshly-spawned worker then gets our new task. */
-    if (solverBusy && solver) {
-      solver.terminate();
-      solver = null;
-      solverBusy = false;
-    }
+    if (solverBusy) terminateSolverWorker();
     if (!solver) spawnSolver();
     const id = ++solverReqId;
     solverActiveId = id;
@@ -4647,11 +4725,7 @@ window.SudokuApp = (function () {
      analyze() so early returns never let a stale result render on a grid that
      has already changed. */
   function cancelSolve() {
-    if (solverBusy && solver) {
-      try { solver.terminate(); } catch (_) {}
-      solver = null;
-      solverBusy = false;
-    }
+    if (solverBusy) terminateSolverWorker();
     solverActiveId = 0;
   }
 
@@ -4899,8 +4973,9 @@ window.SudokuApp = (function () {
        freq[i*(N+1) + v] = # of solutions with values[i] === v (1..N)
      and index 0 is unused (kept for cheap indexing). */
   function computePencilmarkStats() {
-    const N = state.puzzle.N;
-    const total = N * N;
+    const pz = state.puzzle;
+    const N = pz.N;
+    const total = pz.values.length;
     const sols = state.solutions;
     const freq = new Uint16Array(total * (N + 1));
     for (const sol of sols) {
@@ -5134,19 +5209,24 @@ window.SudokuApp = (function () {
 
 
   function loadExample() {
-    const N = state.puzzle.N;
+    const pz = state.puzzle;
+    const N = pz.N;
     const ex = EXAMPLES[N];
-    if (!ex) {
-      setStatus(L({ en: `No example for ${N}×${N}.`, zh: `${N}×${N} 无示例。` }), 'err');
+    const total = pz.values.length;
+    if (!ex || ex.length !== total) {
+      setStatus(L({
+        en: `No example for this grid shape (${N} digits).`,
+        zh: `当前网格形状没有示例（${N} 个数字）。`,
+      }), 'err');
       return;
     }
-    state.puzzle.values.fill(0);
-    state.puzzle.given.fill(0);
-    if (state.puzzle.notes) state.puzzle.notes.fill(0);
-    for (let i = 0; i < N * N; i++) {
+    pz.values.fill(0);
+    pz.given.fill(0);
+    if (pz.notes) pz.notes.fill(0);
+    for (let i = 0; i < total; i++) {
       if (ex[i]) {
-        state.puzzle.values[i] = ex[i];
-        state.puzzle.given[i] = 1;
+        pz.values[i] = ex[i];
+        pz.given[i] = 1;
       }
     }
     rebuild();

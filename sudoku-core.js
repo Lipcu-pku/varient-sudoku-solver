@@ -531,19 +531,23 @@ self.SudokuCore = (function () {
        across the whole grid, no two cells with the same non-zero digit may
        share the same non-zero color. */
     {
-      const rowC  = Array.from({ length: N }, () => new Map());
-      const colC  = Array.from({ length: N }, () => new Map());
-      const boxC  = Array.from({ length: N }, () => new Map());
+      const rowC  = Array.from({ length: nRows }, () => new Map());
+      const colC  = Array.from({ length: nCols }, () => new Map());
+      const boxC  = new Map();  /* keyed by region id */
       const digC  = Array.from({ length: N + 1 }, () => new Map());
-      for (let i = 0; i < N * N; i++) {
+      for (let i = 0; i < total; i++) {
+        if (deleted[i]) continue;
         const rb = rainbow[i]; if (!rb) continue;
-        const r = (i / N) | 0, c = i % N;
+        const r = (i / nCols) | 0, c = i % nCols;
         if (rowC[r].has(rb))              clash(rowC[r].get(rb), i);
         else rowC[r].set(rb, i);
         if (colC[c].has(rb))              clash(colC[c].get(rb), i);
         else colC[c].set(rb, i);
-        if (boxC[regions[i]].has(rb))     clash(boxC[regions[i]].get(rb), i);
-        else boxC[regions[i]].set(rb, i);
+        const reg = regions[i];
+        if (!boxC.has(reg)) boxC.set(reg, new Map());
+        const bm = boxC.get(reg);
+        if (bm.has(rb))                   clash(bm.get(rb), i);
+        else bm.set(rb, i);
         const v = values[i];
         if (v) {
           if (digC[v].has(rb))            clash(digC[v].get(rb), i);

@@ -13,12 +13,20 @@
 self.SudokuConstraints.register({
   id: 'count-circle',
 
-  newFields(p)      { p.countCircles = new Int8Array(p.N * p.N); },
+  newFields(p) {
+    /* Size by the actual cell count (rows × cols), not digits², so circles on
+       cells beyond index N² survive on cropped / rectangular grids. */
+    const total = p.values ? p.values.length : p.N * p.N;
+    p.countCircles = new Int8Array(total);
+  },
   serialize(p)      { return { countCircles: [...(p.countCircles || [])] }; },
   deserialize(p, j) {
-    const total = p.N * p.N;
+    const total = p.values ? p.values.length : p.N * p.N;
     p.countCircles = new Int8Array(total);
-    if (j.countCircles && j.countCircles.length === total) p.countCircles.set(j.countCircles);
+    if (Array.isArray(j.countCircles)) {
+      const n = Math.min(total, j.countCircles.length);
+      for (let k = 0; k < n; k++) p.countCircles[k] = j.countCircles[k] ? 1 : 0;
+    }
   },
 
   findConflicts(p, ctx) {

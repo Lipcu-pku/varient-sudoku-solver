@@ -18,8 +18,11 @@ self.SudokuConstraints.register({
   id: 'index-cells',
 
   newFields(p) {
-    p.colIndex = new Int8Array(p.N * p.N);
-    p.rowIndex = new Int8Array(p.N * p.N);
+    /* Size by the actual cell count (rows × cols), not digits², so marks on
+       cells beyond index N² survive on cropped / rectangular grids. */
+    const total = p.values ? p.values.length : p.N * p.N;
+    p.colIndex = new Int8Array(total);
+    p.rowIndex = new Int8Array(total);
   },
   serialize(p) {
     return {
@@ -28,11 +31,16 @@ self.SudokuConstraints.register({
     };
   },
   deserialize(p, j) {
-    const total = p.N * p.N;
+    const total = p.values ? p.values.length : p.N * p.N;
     p.colIndex = new Int8Array(total);
     p.rowIndex = new Int8Array(total);
-    if (j.colIndex && j.colIndex.length === total) p.colIndex.set(j.colIndex);
-    if (j.rowIndex && j.rowIndex.length === total) p.rowIndex.set(j.rowIndex);
+    const copy = (dst, src) => {
+      if (!Array.isArray(src)) return;
+      const n = Math.min(dst.length, src.length);
+      for (let k = 0; k < n; k++) dst[k] = src[k] ? 1 : 0;
+    };
+    copy(p.colIndex, j.colIndex);
+    copy(p.rowIndex, j.rowIndex);
   },
 
   findConflicts(p, ctx) {
