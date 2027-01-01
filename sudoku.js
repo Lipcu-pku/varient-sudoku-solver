@@ -356,6 +356,7 @@ window.SudokuApp = (function () {
          solutions, and only cells forced in every solution are displayed. */
       determinedOn: false,
       determinedResult: null,  /* result object from findDetermined */
+      determinedLive: false,   /* true while live progress snapshots are being drawn */
       /* Drag state for cage painting. */
       cageDrag: null,    /* null | { mode: 'add' | 'remove' } */
       hoverCageIdx: -1,
@@ -4151,6 +4152,8 @@ window.SudokuApp = (function () {
       state.dom.pencilBtn.disabled = true;
     }
     if (state.dom.detBtn) state.dom.detBtn.classList.toggle('active', state.determinedOn);
+    state.determinedLive = false;
+    hideProgress();
     saveToHash();
 
     /* Clear placeholders + errors + derived overlay classes. */
@@ -4279,6 +4282,8 @@ window.SudokuApp = (function () {
     solverBusy = true;
     state.pendingLive = !!triggeredByLive;
     state.pendingStart = performance.now();
+    state.determinedLive = false;
+    hideProgress();
     const mode = state.determinedOn ? 'determined' : 'all';
     setStatus(mode === 'determined'
       ? L({ en: 'Finding determined cells…', zh: '确定格分析中…' })
@@ -4292,15 +4297,10 @@ window.SudokuApp = (function () {
     const data = e.data;
     if (data.id !== solverActiveId) return;   /* stale response, ignore */
     if (data.progress) {
-      /* Live progress from findDetermined — update the status line only; the
-         solve is still running, so keep solverBusy set. */
-      if (state.determinedOn) {
-        const pr = data.progress;
-        setStatus(L({
-          en: `Finding determined cells… ${pr.checked}/${pr.pending} checks (${pr.detCount} determined so far)`,
-          zh: `确定格分析中… 已检查 ${pr.checked}/${pr.pending} 格（已确认 ${pr.detCount} 格确定）`,
-        }));
-      }
+      /* Live snapshot from findDetermined: redraw the currently-agreeing cells
+         and the progress display. The solve is still running, so keep
+         solverBusy set. */
+      if (state.determinedOn) renderDeterminedProgress(data.progress);
       return;
     }
     solverBusy = false;
@@ -4432,12 +4432,115 @@ window.SudokuApp = (function () {
     }
   }
 
-  /* Render the result of SudokuCore.findDetermined: cells that hold the same
-     digit in every solution get a green placeholder; everything else stays
-     blank. The status line reports how many cells are forced and whether the
-     puzzle is unique, multi-solution, unsolvable, or timed out. */
+  /* ---------- Live determined-cell view (streaming, no time budget) ---------- */
+  function hideProgress() {
+    const box = state.dom && state.dom.progress;
+    if (box) box.hidden = true;
+  }
+
+  /* Paint the currently-agreeing cells green and clear any cell that has just
+     been dropped from the agreement set. `agreed[i]` is the digit agreed on so
+     far (0 = no longer determined). */
+  function applyDeterminedView(agreed) {
+    const pz = state.puzzle;
+    const N = pz.N;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
+    const total = nRows * nCols;
+    const cells = state.dom.cells || [];
+    for (let i = 0; i < total; i++) {
+      const c = cells[i];
+      if (!c) continue;
+      const v = (agreed && agreed[i] && !pz.values[i]) ? digitToChar(agreed[i]) : '';
+      if (v) {
+        if (c.placeholder !== v) c.placeholder = v;
+        if (!c.classList.contains('det-confirmed')) c.classList.add('det-confirmed');
+        if (c.classList.contains('hint-only')) c.classList.remove('hint-only');
+      } else {
+        if (c.classList.contains('det-confirmed')) c.classList.remove('det-confirmed');
+        if (c.placeholder) c.placeholder = '';
+      }
+    }
+  }
+
+  /* Draw one live snapshot from SudokuCore.findDetermined. Called for every
+     progress event: cells that agree across all solutions found so far are
+     shown green (and disappear again as soon as a new solution disagrees);
+     the status line carries the live count and the progress area below shows
+     phase, verification progress, solutions found, nodes and elapsed time. */
+  function renderDeterminedProgress(pr) {
+    if (!pr) return;
+    if (!state.determinedResult) state.determinedResult = { status: 'running' };
+    if (!state.determinedLive) {
+      /* First snapshot of this run: clear stale hints/overlays. */
+      state.determinedLive = true;
+      state.dom.cells.forEach(c => {
+        if (!c) return;
+        c.classList.remove('hint-only', 'pm-confirmed', 'det-confirmed', 'notes-editing');
+        c.placeholder = '';
+      });
+      drawPencilmarks();
+      drawNotes();
+    }
+    applyDeterminedView(pr.agreed);
+    const total = pr.total || 0;
+    const det = pr.detCount || 0;
+    const sol = pr.solutionsFound || 0;
+    const nodes = pr.nodes || 0;
+    const ms = Math.round(pr.elapsedMs || 0);
+    /* Status line: live count of cells that agree so far. */
+    if (sol === 0) {
+      setStatus(L({
+        en: `Searching for the first solution… ${det} / ${total} cells agree so far (${nodes.toLocaleString()} nodes, ${ms} ms).`,
+        zh: `搜索中（尚未找到解）… 目前一致 ${det} / ${total} 格（节点 ${nodes.toLocaleString()}，${ms} ms）。`,
+      }));
+    } else {
+      setStatus(L({
+        en: `Determined cells (searching): ${det} / ${total} — ${sol} solution${sol === 1 ? '' : 's'} found so far.`,
+        zh: `确定格（搜索中）：${det} / ${total} — 已找到 ${sol} 个解。`,
+      }));
+    }
+    /* Progress area below the status line. */
+    const box = state.dom.progress;
+    if (box) {
+      box.hidden = false;
+      const labels = {
+        search:  { en: 'finding solutions',                     zh: '寻找解' },
+        diverse: { en: 'looking for a very different solution', zh: '寻找差异较大的解' },
+        verify:  { en: 'verifying remaining cells',             zh: '验证剩余格子' },
+      };
+      const lb = labels[pr.phase] || labels.search;
+      const phaseTxt = pr.phase === 'verify'
+        ? L({ en: `${lb.en} ${pr.checksDone}/${pr.checksTotal}`, zh: `${lb.zh} ${pr.checksDone}/${pr.checksTotal}` })
+        : L(lb);
+      if (state.dom.progressText) {
+        state.dom.progressText.textContent = L({
+          en: `Search progress · ${phaseTxt} · solutions found: ${sol} · search nodes: ${nodes.toLocaleString()} · time: ${(ms / 1000).toFixed(2)} s · agreeing: ${det} / ${total}`,
+          zh: `搜索进度 · ${phaseTxt} · 已发现解：${sol} · 搜索节点：${nodes.toLocaleString()} · 用时：${(ms / 1000).toFixed(2)} s · 当前一致：${det} / ${total}`,
+        });
+      }
+      const fill = state.dom.progressFill;
+      if (fill) {
+        if (pr.phase === 'verify' && pr.checksTotal > 0) {
+          fill.classList.remove('indeterminate');
+          const pct = Math.max(0, Math.min(100, (pr.checksDone / pr.checksTotal) * 100));
+          fill.style.width = pct.toFixed(1) + '%';
+        } else {
+          fill.classList.add('indeterminate');
+          fill.style.width = '';
+        }
+      }
+    }
+  }
+
+  /* Render the FINAL result of SudokuCore.findDetermined: cells that hold the
+     same digit in every solution get a green placeholder; everything else
+     stays blank. The live progress area is hidden and the status line reports
+     the outcome. */
   function renderDetermined(data, elapsedMs) {
     if (!data) return;
+    state.determinedLive = false;
+    hideProgress();
     const pz = state.puzzle;
     const N = pz.N;
     const nRows = pz.rows != null ? pz.rows : N;
@@ -4453,20 +4556,11 @@ window.SudokuApp = (function () {
         c.style.removeProperty('--rainbow-bg');
       }
     });
-    const det = data.determined, detVals = data.values;
-    if (det && detVals) {
-      for (let i = 0; i < total; i++) {
-        if (!det[i]) continue;
-        if (values[i]) continue;          /* givens already show in place */
-        const c = state.dom.cells[i];
-        if (!c) continue;
-        c.placeholder = digitToChar(detVals[i]);
-        c.classList.add('det-confirmed');
-      }
-    }
+    applyDeterminedView(data.determined ? data.values : null);
     drawNotes();
     const dt = Math.round(elapsedMs != null ? elapsedMs : (data.elapsedMs || 0));
     const totalCells = data.total != null ? data.total : total;
+    const sf = data.solutionsFound != null ? data.solutionsFound : 0;
     if (data.status === 'unique') {
       setStatus(L({ en: `Unique solution — all ${totalCells} cells are determined (${dt} ms).`,
                     zh: `唯一解 — 全部 ${totalCells} 格均可确定（${dt} ms）。` }), 'ok');
@@ -4477,13 +4571,13 @@ window.SudokuApp = (function () {
                     zh: '宫格不完整 — 每个宫格必须恰好包含 N 格。' }), 'err');
     } else if (data.status === 'multiple') {
       setStatus(L({
-        en: `Determined cells: ${data.detCount} / ${totalCells} — the other ${data.nonDetCount} differ between solutions (${dt} ms).`,
-        zh: `确定格：${data.detCount} / ${totalCells} — 其余 ${data.nonDetCount} 格在不同解中取值不同（${dt} ms）。`,
+        en: `Determined cells: ${data.detCount} / ${totalCells} — the other ${data.nonDetCount} differ between solutions (${sf} solution${sf === 1 ? '' : 's'} found, ${dt} ms).`,
+        zh: `确定格：${data.detCount} / ${totalCells} — 其余 ${data.nonDetCount} 格在不同解中取值不同（找到 ${sf} 个解，${dt} ms）。`,
       }));
     } else {
       setStatus(L({
-        en: `Stopped after ${dt} ms: ${data.detCount} cells proven determined, ${data.nonDetCount} proven variable, ${data.unknownCount} unresolved.`,
-        zh: `已停止（${dt} ms）：已证明 ${data.detCount} 格确定、${data.nonDetCount} 格不确定，另有 ${data.unknownCount} 格未判定。`,
+        en: `Determined cells: ${data.detCount} / ${totalCells} (${dt} ms).`,
+        zh: `确定格：${data.detCount} / ${totalCells}（${dt} ms）。`,
       }));
     }
   }
@@ -4600,6 +4694,21 @@ window.SudokuApp = (function () {
     state.dom.status = status;
     container.appendChild(status);
 
+    /* Live search-progress area for the determined-cell analysis: a progress
+       bar plus a one-line breakdown (phase, solutions found, search nodes,
+       elapsed time, agreeing cells). Hidden unless a determined run is active. */
+    const progress = el('div', 'solver-progress');
+    progress.hidden = true;
+    const progressBar = el('div', 'solver-progress-bar');
+    const progressFill = el('div', 'solver-progress-fill');
+    progressBar.appendChild(progressFill);
+    const progressText = el('span', 'solver-progress-text');
+    progress.append(progressBar, progressText);
+    state.dom.progress = progress;
+    state.dom.progressFill = progressFill;
+    state.dom.progressText = progressText;
+    container.appendChild(progress);
+
     const actionsWrap = el('div', 'solver-actions-wrap');
     const solveRow = el('div', 'solver-actions');
     const manageRow = el('div', 'solver-actions');
@@ -4655,8 +4764,8 @@ window.SudokuApp = (function () {
     detBtn._label = T.determine;
     detBtn.textContent = L(T.determine);
     detBtn.title = L({
-      en: 'Show only the cells whose digit is the same in every solution. Fast: compares very different solutions first, then only verifies cells that still agree — it never enumerates every solution. Green digits = determined; other empty cells can vary.',
-      zh: '只显示在所有解中都相同的格子（确定格）。速度快：先找差异很大的解进行比较，再只对仍有分歧的格子做验证，不枚举所有解。绿色数字 = 确定格；其余空格在不同解中取值不同。',
+      en: 'Show only the cells whose digit is the same in every solution. No time limit: cells that agree across the solutions found so far are shown green and disappear again as soon as a new solution disagrees; the progress line below shows phase, solutions found, search nodes and time. Editing the puzzle or switching the mode cancels the search.',
+      zh: '只显示在所有解中都相同的格子（确定格）。不设时间上限：目前找到的解中始终同值的格子先用绿色显示，之后若有解在该格取别的数就删去；下方实时显示阶段、已发现解数、搜索节点和用时。编辑题目或切走模式会取消搜索。',
     });
     detBtn.addEventListener('click', () => {
       state.determinedOn = !state.determinedOn;

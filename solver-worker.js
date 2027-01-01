@@ -44,11 +44,12 @@ importScripts(
   'sudoku-core.js'
 );
 
-/* Generous wall-clock budget for the determined-cell analysis. When it runs
-   out the result is marked partial: every reported determined /
-   non-determined cell is still proven, the rest are "unresolved". */
-const DETERMINED_BUDGET_MS = 10000;
-
+/* The determined-cell analysis has NO time budget: it runs until every cell
+   is classified. While it runs it streams progress snapshots (the cells that
+   agree across the solutions found so far, search nodes, phase, verification
+   progress); the main thread draws them live. Cancelling is done by
+   terminating the worker (any edit or mode change does that), like the normal
+   solver. */
 self.onmessage = function (e) {
   const { id, puzzle, mode } = e.data;
   const t0 = performance.now();
@@ -56,7 +57,6 @@ self.onmessage = function (e) {
   try {
     if (reqMode === 'determined') {
       const result = self.SudokuCore.findDetermined(puzzle, {
-        budgetMs: DETERMINED_BUDGET_MS,
         onProgress: (p) => {
           try { self.postMessage({ id, mode: 'determined', progress: p }); } catch (_) {}
         },

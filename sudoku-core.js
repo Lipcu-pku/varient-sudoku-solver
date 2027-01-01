@@ -777,6 +777,8 @@ self.SudokuCore = (function () {
     let stop = false;
     let timedOut = false;
     let nodeCount = 0;
+    let tickCb = null;         /* optional per-search progress tick */
+    let solutionCb = null;     /* optional per-solution callback */
 
     /* Check-then-commit: verify every constraint, then mutate state. */
     function place(i, v) {
@@ -1203,10 +1205,12 @@ self.SudokuCore = (function () {
     /* Depth-first search for up to `maxSolutions` solutions. */
     function backtrack() {
       if (stop) return;
-      /* Wall-clock guard: checked every 512 search nodes so even a long
-         unsatisfiable branch gives up near the deadline. */
-      if (deadline && (++nodeCount & 511) === 0 && nowMs() > deadline) {
-        timedOut = true; stop = true; return;
+      nodeCount++;
+      if ((nodeCount & 511) === 0) {
+        /* Progress tick every 1024 nodes (used by the determined-cell live
+           display); the deadline is still checked every 512 nodes. */
+        if (tickCb && (nodeCount & 1023) === 0) tickCb(nodeCount);
+        if (deadline && nowMs() > deadline) { timedOut = true; stop = true; return; }
       }
       let best = -1, bestCnt = N + 1, bestMask = 0;
       for (let i = 0; i < total; i++) {
@@ -1256,6 +1260,9 @@ self.SudokuCore = (function () {
           if (!colorSnap) return;
         }
         solutions.push({ values: digitSnap, colors: colorSnap });
+        if (solutionCb) {
+          try { solutionCb(solutions[solutions.length - 1], nodeCount); } catch (_) {}
+        }
         if (solutions.length >= maxSolutions) stop = true;
         return;
       }
@@ -1293,12 +1300,16 @@ self.SudokuCore = (function () {
       preferVals = o.prefer || null;
       maxSolutions = o.maxSolutions || 1;
       deadline = o.deadline || 0;
+      tickCb = typeof o.onTick === 'function' ? o.onTick : null;
+      solutionCb = typeof o.onSolution === 'function' ? o.onSolution : null;
       nodeCount = 0;
       backtrack();
       const exhausted = !timedOut && solutions.length < maxSolutions;
       activeForbid = null;
       preferVals = null;
-      return { solutions, timedOut, exhausted };
+      tickCb = null;
+      solutionCb = null;
+      return { solutions, timedOut, exhausted, nodes: nodeCount };
     }
 
     return {
@@ -1336,38 +1347,52 @@ self.SudokuCore = (function () {
    * same digit in it. Enumerating all solutions is hopeless on sparse puzzles,
    * so this uses a solution-diversity approach instead:
    *
-   *   1. Find up to two solutions (S1, S2). If there is only one, the puzzle
-   *      is unique and every cell is determined — done.
-   *   2. Cells where S1 and S2 differ are certainly NOT determined; compare
-   *      and discard them in one shot.
+   *   1. Find up to two solutions (S1, S2). The first one seeds the optimistic
+   *      agreement set (every cell agrees so far); the second shrinks it. If
+   *      only one solution exists the puzzle is unique and every cell is
+   *      determined — done.
+   *   2. Cells where two solutions differ can never be determined; comparing
+   *      discards them all at once.
    *   3. Run one "diverse" search that prefers values different from S1, so a
    *      third solution can differ in even more cells; compare again.
    *   4. For each cell still agreeing across the solutions found, ask the
    *      solver for a solution with "this cell ≠ S1[cell]" (a temporary ban).
    *      - SAT   → that solution proves the cell (and every other cell it
    *                differs in) is not determined.
-   *      - UNSAT → the cell is truly determined.
-   *   5. When the time budget runs out, whatever is left stays "unknown" —
-   *      all reported determined/undetermined cells are still proven.
+   *      - UNSAT → the cell is truly determined (it stayed in agreement with
+   *                every solution and no counterexample exists).
    *
-   * Note this is exact: agreeing in two (or twenty) solutions is never taken
-   * as proof; only an exhausted UNSAT search marks a cell determined.
+   * There is NO time budget: the search runs until every cell is classified.
+   * While it runs, opts.onProgress reports a live snapshot:
+   *   - `agreed` holds the cells that have the same digit in every solution
+   *     found SO FAR (an optimistic preview that only ever shrinks as new
+   *     solutions turn up — the UI shows exactly these cells and removes one
+   *     as soon as a solution disagrees there),
+   *   - plus the current phase, solutions found, search nodes, verification
+   *     progress and elapsed time for the progress display.
+   *
+   * The final result is exact: agreeing in two (or twenty) solutions is never
+   * taken as proof; only an exhausted UNSAT search proves a cell determined,
+   * and every cell that leaves the agreement set has a witness solution.
    *
    * Returns {
-   *   status: 'unique' | 'multiple' | 'none' | 'partial' | 'invalidRegions',
+   *   status: 'unique' | 'multiple' | 'none' | 'invalidRegions',
    *   determined:    Uint8Array(total) 1 = forced in every solution,
    *   values:        Uint8Array(total) the forced digit (0 elsewhere),
-   *   nonDetermined: Uint8Array(total) 1 = proven to vary between solutions,
-   *   unknown:       Uint8Array(total) 1 = not classified before timeout,
-   *   detCount, nonDetCount, unknownCount, total, elapsedMs, timedOut,
+   *   nonDetermined: Uint8Array(total) 1 = varies between solutions,
+   *   unknown:       Uint8Array(total) always zero (kept for shape compatibility),
+   *   detCount, nonDetCount, unknownCount, total (live cell count), cells,
+   *   elapsedMs, solutionsFound, nodes,
    * }
    *
-   * opts.budgetMs  wall-clock budget (default 10000 ms; 0 = unlimited)
-   * opts.onProgress optional callback({ checked, pending, detCount })
+   * opts.onProgress(info):
+   *   { phase: 'search' | 'diverse' | 'verify',
+   *     agreed: Uint8Array(total) — nonzero = digit currently agreeing,
+   *     detCount, total, solutionsFound, nodes,
+   *     checksDone, checksTotal, elapsedMs }
    */
   function findDetermined(p, opts) {
     opts = opts || {};
-    const budget = opts.budgetMs != null ? opts.budgetMs : 10000;
     const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
     const t0 = nowMs();
     const N = p.N;
@@ -1375,140 +1400,182 @@ self.SudokuCore = (function () {
     const nCols = p.cols != null ? p.cols : N;
     const total = nRows * nCols;
     const deleted = p.deleted || new Uint8Array(total);
-    const determined = new Uint8Array(total);
-    const valuesOut = new Uint8Array(total);
-    const nonDet = new Uint8Array(total);
-    const unknown = new Uint8Array(total);
+    /* agree[i] = digit that cell i has in EVERY solution found so far, or 0
+       when some solution disagreed there (so it is not determined). The live
+       preview and the final classification are both read off this array: at
+       the end, agreeing cells are exactly the proven determined ones. */
+    const agree = new Uint8Array(total);
 
-    function finish(status, didTimeout) {
-      let det = 0, non = 0, unk = 0, live = 0;
+    /* ---- live progress plumbing ---- */
+    let curPhase = 'search';
+    let baseNodes = 0;        /* nodes used by completed searches */
+    let curNodes = 0;         /* nodes of the search currently running */
+    let solutionsFound = 0;
+    let checksTotal = 0;
+    let checksDone = 0;
+    let lastReportAt = -1e9;
+    const REPORT_EVERY_MS = 60;
+    const seen = [];          /* solutions discovered so far (for dedupe/count) */
+
+    function report(force) {
+      if (!onProgress) return;
+      const now = nowMs();
+      if (!force && now - lastReportAt < REPORT_EVERY_MS) return;
+      lastReportAt = now;
+      let det = 0, live = 0;
       for (let i = 0; i < total; i++) {
         if (deleted[i]) continue;
         live++;
-        if (determined[i]) det++;
-        else if (nonDet[i]) non++;
-        else unk++;
+        if (agree[i]) det++;
+      }
+      try {
+        onProgress({
+          phase: curPhase,
+          agreed: Uint8Array.from(agree),
+          detCount: det,
+          total: live,
+          solutionsFound,
+          nodes: baseNodes + curNodes,
+          checksDone,
+          checksTotal,
+          elapsedMs: now - t0,
+        });
+      } catch (_) {}
+    }
+
+    function sameVals(a, b) {
+      for (let i = 0; i < total; i++) if (a[i] !== b[i]) return false;
+      return true;
+    }
+
+    /* A new solution was found: shrink the agreement set. The first solution
+       makes every cell agree; later ones remove every cell whose digit differs
+       from the agreed one. */
+    function handleSolution(vals) {
+      if (solutionsFound > 0) {
+        for (const s of seen) if (sameVals(s, vals)) return;   /* duplicate */
+      }
+      seen.push(Uint8Array.from(vals));
+      solutionsFound++;
+      if (solutionsFound === 1) {
+        for (let i = 0; i < total; i++) if (!deleted[i]) agree[i] = vals[i];
+      } else {
+        for (let i = 0; i < total; i++) {
+          if (!deleted[i] && agree[i] && agree[i] !== vals[i]) agree[i] = 0;
+        }
+      }
+      report(true);
+    }
+
+    /* Run one engine search, wiring up node ticks and per-solution updates. */
+    function runSearch(o) {
+      curNodes = 0;
+      const r = eng.search({
+        maxSolutions: o.maxSolutions || 1,
+        forbid: o.forbid || null,
+        prefer: o.prefer || null,
+        onTick: (n) => { curNodes = n; report(false); },
+        onSolution: (sol, n) => { curNodes = n; handleSolution(sol.values); },
+      });
+      baseNodes += r.nodes;
+      curNodes = 0;
+      return r;
+    }
+
+    const determined = new Uint8Array(total);
+    const valuesOut = new Uint8Array(total);
+    const nonDet = new Uint8Array(total);
+    const unknown  = new Uint8Array(total);
+
+    function finish(status) {
+      let det = 0, non = 0, live = 0;
+      /* 'none' / 'invalidRegions' leave every cell unclassified. */
+      const classify = (status === 'unique' || status === 'multiple');
+      for (let i = 0; i < total; i++) {
+        if (deleted[i]) continue;
+        live++;
+        if (!classify) continue;
+        if (agree[i]) { determined[i] = 1; valuesOut[i] = agree[i]; det++; }
+        else { nonDet[i] = 1; non++; }
       }
       return {
         status,
         determined, values: valuesOut, nonDetermined: nonDet, unknown,
-        detCount: det, nonDetCount: non, unknownCount: unk,
+        detCount: det, nonDetCount: non, unknownCount: 0,
         /* `total` counts live (non-deleted) cells; the typed arrays above are
            indexed by grid cell, length rows*cols. */
-        total: live, cells: total, elapsedMs: nowMs() - t0, timedOut: !!didTimeout,
+        total: live, cells: total, elapsedMs: nowMs() - t0,
+        solutionsFound, nodes: baseNodes,
       };
     }
 
     const built = buildEngine(p);
-    if (built.invalidRegions) return finish('invalidRegions', false);
-    if (built.noSolution) return finish('none', false);
+    if (built.invalidRegions) return finish('invalidRegions');
+    if (built.noSolution) return finish('none');
     const eng = built.engine;
-    const deadline = budget > 0 ? t0 + budget : 0;
 
-    const markClues = () => {
-      for (let i = 0; i < total; i++) {
-        if (deleted[i]) continue;
-        if (eng.clues[i]) { determined[i] = 1; valuesOut[i] = eng.clues[i]; }
-      }
-    };
-    const markUnknown = () => {
-      for (let i = 0; i < total; i++) {
-        if (!deleted[i] && !determined[i] && !nonDet[i]) unknown[i] = 1;
-      }
-    };
-
-    /* Step 1: find up to two solutions in the normal search order. */
-    const r12 = eng.search({ maxSolutions: 2, deadline });
+    /* Phase 1: up to two solutions in the normal search order. */
+    curPhase = 'search';
+    report(true);                 /* show the progress display right away */
+    const r12 = runSearch({ maxSolutions: 2 });
     const sols = r12.solutions;
-    if (sols.length === 0) {
-      if (r12.timedOut) { markUnknown(); return finish('timeout', true); }
-      return finish('none', false);
+    if (sols.length === 0) return finish('none');
+    if (sols.length === 1) {
+      /* With maxSolutions = 2, a single solution means the search space was
+         exhausted: the solution is unique, so every cell is determined. */
+      return finish('unique');
     }
     const S1 = sols[0].values;
-    markClues();
-    if (sols.length === 1) {
-      if (r12.exhausted) {
-        /* Exactly one solution exists → every existing cell is determined. */
-        for (let i = 0; i < total; i++) {
-          if (deleted[i]) continue;
-          determined[i] = 1; valuesOut[i] = S1[i];
-        }
-        return finish('unique', false);
-      }
-      /* Second-solution search timed out: only the given clues are proven. */
-      markUnknown();
-      return finish('partial', true);
-    }
-    for (let i = 0; i < total; i++) {
-      if (!deleted[i] && sols[1].values[i] !== S1[i]) nonDet[i] = 1;
-    }
 
-    let timedOut = false;
+    /* Phase 2: diversity pass — prefer values that differ from S1. Any cell
+       this solution changes is removed from the agreement set. */
+    curPhase = 'diverse';
+    report(true);
+    runSearch({ maxSolutions: 1, prefer: S1 });
 
-    /* Step 2: diversity pass — prefer values that differ from S1. Any cell
-       this second solution changes is also not determined. */
-    const pendingInit = [];
-    for (let i = 0; i < total; i++) {
-      if (!deleted[i] && !eng.clues[i] && !nonDet[i]) pendingInit.push(i);
-    }
-    if (pendingInit.length) {
-      const rDiv = eng.search({ maxSolutions: 1, prefer: S1, deadline });
-      if (rDiv.solutions.length) {
-        const S3 = rDiv.solutions[0].values;
-        for (let i = 0; i < total; i++) {
-          if (!deleted[i] && S3[i] !== S1[i]) nonDet[i] = 1;
-        }
-      } else if (rDiv.timedOut) {
-        timedOut = true;
-      }
-    }
-
-    /* Step 3: for every cell still agreeing with S1, try to refute it with a
-       solution that puts something else there. Order: cells with more live
-       candidates first, because a counterexample there tends to vary in
-       several pending cells at once. */
+    /* Phase 3: for every cell still agreeing, try to refute it with a solution
+       that puts something else there. Order: cells with more live candidates
+       first, because a counterexample there tends to vary in several pending
+       cells at once. */
+    curPhase = 'verify';
     const pending = [];
     for (let i = 0; i < total; i++) {
-      if (!deleted[i] && !eng.clues[i] && !nonDet[i]) pending.push(i);
+      if (!deleted[i] && !eng.clues[i] && agree[i]) pending.push(i);
     }
-    if (pending.length) {
-      const candCount = new Uint16Array(total);
-      for (const i of pending) candCount[i] = eng.candidateCount(i);
-      pending.sort((a, b) => candCount[b] - candCount[a] || a - b);
-      const isPending = new Uint8Array(total);
-      for (const i of pending) isPending[i] = 1;
-      const forbid = new Int32Array(total);
-      let checked = 0;
-      for (const i of pending) {
-        if (!isPending[i]) continue;                 /* already refuted */
-        if (deadline && nowMs() > deadline) { timedOut = true; break; }
-        forbid[i] = 1 << (S1[i] - 1);
-        const r = eng.search({ maxSolutions: 1, forbid, prefer: S1, deadline });
-        forbid[i] = 0;
-        checked++;
-        if (r.timedOut) { timedOut = true; break; }
-        if (r.solutions.length) {
-          const S = r.solutions[0].values;
-          for (let j = 0; j < total; j++) {
-            if (!deleted[j] && S[j] !== S1[j]) { nonDet[j] = 1; isPending[j] = 0; }
-          }
-        } else {
-          /* Exhausted search with the "must differ" ban → cell is forced. */
-          determined[i] = 1; valuesOut[i] = S1[i]; isPending[i] = 0;
-        }
-        if (onProgress) {
-          let det = 0, non = 0;
-          for (let j = 0; j < total; j++) {
-            if (deleted[j]) continue;
-            if (determined[j]) det++; else if (nonDet[j]) non++;
-          }
-          try { onProgress({ checked, pending: pending.length, detCount: det, nonDetCount: non }); } catch (_) {}
-        }
+    const candCount = new Uint16Array(total);
+    for (const i of pending) candCount[i] = eng.candidateCount(i);
+    pending.sort((a, b) => candCount[b] - candCount[a] || a - b);
+    checksTotal = pending.length;
+    checksDone = 0;
+    report(true);
+
+    const tested = new Uint8Array(total);
+    const forbid = new Int32Array(total);
+    for (const i of pending) {
+      if (tested[i]) continue;
+      /* Already refuted by an earlier counterexample? Count it as resolved. */
+      if (!agree[i]) {
+        tested[i] = 1;
+        let resolved = 0;
+        for (const j of pending) if (tested[j] || !agree[j]) resolved++;
+        checksDone = resolved;
+        report(true);
+        continue;
       }
-      for (let i = 0; i < total; i++) if (isPending[i]) unknown[i] = 1;
+      forbid[i] = 1 << (agree[i] - 1);
+      runSearch({ maxSolutions: 1, prefer: S1, forbid });
+      forbid[i] = 0;
+      tested[i] = 1;
+      /* No solution means the ban was impossible: cell i's digit is forced
+         (it stays in `agree`). A solution already shrank `agree` via
+         handleSolution. Either way the cell is resolved. */
+      let resolved = 0;
+      for (const j of pending) if (tested[j] || !agree[j]) resolved++;
+      checksDone = resolved;
+      report(true);
     }
 
-    return finish(timedOut ? 'partial' : 'multiple', timedOut);
+    return finish('multiple');
   }
 
   /* ---------- Serialize / deserialize (for load/share buttons) ----------
