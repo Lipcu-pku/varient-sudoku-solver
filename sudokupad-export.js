@@ -63,13 +63,24 @@
 
   const N_WORD = (N) => `⌈${N}/2⌉`;
 
+  /* Normalize one whisper-line entry: legacy [idx,...] = German whisper
+     (|a-b| >= ⌈N/2⌉); newer entries are { cells, op:'ge'|'le', value }. */
+  function normWhisper(N, w) {
+    if (Array.isArray(w)) return { cells: w, op: 'ge', value: Math.ceil(N / 2) };
+    const cells = w && Array.isArray(w.cells) ? w.cells : [];
+    let value = w && w.value != null ? (w.value | 0) : Math.ceil(N / 2);
+    if (value < 0) value = 0;
+    if (value > N - 1) value = N - 1;
+    return { cells, op: w && w.op === 'le' ? 'le' : 'ge', value };
+  }
+
   /* Ruleset (description) blurbs per constraint. When the puzzle uses a
      given constraint we append its rule to a `ruleset` field so SudokuPad's
      Rules pane spells out what the color means. */
   function ruleBlurbs(N) {
     return {
-      whisper:     { en: `${DECO.whisper.label.en} line — adjacent digits differ by at least ${N_WORD(N)}.`,
-                     zh: `${DECO.whisper.label.zh}线：相邻数字之差 ≥ ${N_WORD(N)}。` },
+      whisper:     { en: `${DECO.whisper.label.en} line — adjacent digits satisfy the difference condition stated in the ruleset (e.g. ≥5 German whisper, ≥4 Dutch whisper, or a custom bound).`,
+                     zh: `${DECO.whisper.label.zh}线：相邻数字之差满足规则说明中写出的条件（如德国耳语线 ≥5、荷兰耳语线 ≥4 或自定阈值）。` },
       regionSum:   { en: `${DECO.regionSum.label.en} line — segments inside each region share the same sum.`,
                      zh: `${DECO.regionSum.label.zh}线：线在每个宫内的部分和相同。` },
       modular:     { en: `${DECO.modular.label.en} line — every three consecutive cells cover residues {0,1,2} mod 3.`,
@@ -326,7 +337,31 @@
         if (ruleKey && rules[ruleKey]) legend.push(rules[ruleKey][lang]);
       }
     };
-    addDecoLine(p.whispers,      DECO.whisper,     'whisper',     'whisper');
+    /* Whisper lines: each line may carry its own difference condition, so the
+       ruleset lists the conditions actually used. */
+    if ((p.whispers || []).length) {
+      let added = false;
+      const conds = [];
+      for (const w of p.whispers) {
+        const nw = normWhisper(N, w);
+        if (nw.cells.length < 2) continue;
+        decoLines.push({
+          lines: [nw.cells.map(i => idxRC(i, N))],
+          outlineC: DECO.whisper.color,
+          width: 0.2,
+          isNewConstraint: true,
+        });
+        const key = (nw.op === 'le' ? '≤' : '≥') + nw.value;
+        if (!conds.includes(key)) conds.push(key);
+        added = true;
+      }
+      if (added) {
+        dropped.add('whisper');
+        legend.push(lang === 'zh'
+          ? `绿色线（耳语线）：相邻两格数字之差的绝对值满足 ${conds.join('、')}（如德国耳语线 ≥5、荷兰耳语线 ≥4；每条线条件以本条为准）。`
+          : `Green lines (whispers): the absolute difference of adjacent digits satisfies ${conds.join(', ')} (e.g. German whisper ≥5, Dutch whisper ≥4; each line follows the condition listed here).`);
+      }
+    }
     addDecoLine(p.regionSums,    DECO.regionSum,   'region-sum',  'regionSum');
     addDecoLine(p.modulars,      DECO.modular,     'modular',     'modular');
     addDecoLine(p.entropics,     DECO.entropic,    'entropic',    'entropic');

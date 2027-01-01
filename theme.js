@@ -49,7 +49,7 @@ window.AppI18n = (function () {
     pageTitle:    { en: 'Sudoku Solver',                                 zh: '数独求解器' },
     pageSubtitle: {
       en: 'Any A×B grid — classic, jigsaw, Spectradoku, killer, thermo, skyscraper, sandwich, whisper / region-sum / modular lines, Kropki, X, anti-knight/king',
-      zh: '任意 A×B 网格 — 经典、异形宫、光谱数独、杀手框、温度计、摩天楼、三明治、德国耳语线/区域和线/模 3 线、黑白点、对角、反马步/反王步',
+      zh: '任意 A×B 网格 — 经典、异形宫、光谱数独、杀手框、温度计、摩天楼、三明治、耳语线/区域和线/模 3 线、黑白点、对角、反马步/反王步',
     },
     themeLight:   { en: 'Light', zh: '浅色' },
     themeDark:    { en: 'Dark',  zh: '深色' },

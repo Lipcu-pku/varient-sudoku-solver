@@ -14,7 +14,7 @@
  */
 window.SudokuApp = (function () {
   const Core = window.SudokuCore;
-  const { MIN_N, MAX_N, digitToChar, charToDigit, isDigitKey } = Core;
+  const { MIN_N, MAX_N, digitToChar, charToDigit, isDigitKey, whisperMin, normWhisper } = Core;
 
   const PRESETS = [
     { N: 4,  boxR: 2, boxC: 2, label: '4×4'   },
@@ -69,8 +69,8 @@ window.SudokuApp = (function () {
 
   const NAME = { en: 'Variant Sudoku Solver', zh: '变体数独求解器' };
   const DESCRIPTION = {
-    en: 'Choose a size and box shape, add optional constraints (regions, Spectradoku colors, cages, thermos, skyscrapers, sandwich, German whisper / region-sum / modular lines, Kropki dots, X, anti-knight/king), then type given digits. Empty cells show a solution.',
-    zh: '选择网格尺寸与宫格形状，添加可选约束（异形宫、光谱数独、杀手框、温度计、摩天楼、三明治、德国耳语线/区域和线/模 3 线、黑白点、对角、反马步/反王步等），再输入已知数字。空格自动显示一种解。',
+    en: 'Choose a size and box shape, add optional constraints (regions, Spectradoku colors, cages, thermos, skyscrapers, sandwich, whisper / region-sum / modular lines, Kropki dots, X, anti-knight/king), then type given digits. Empty cells show a solution.',
+    zh: '选择网格尺寸与宫格形状，添加可选约束（异形宫、光谱数独、杀手框、温度计、摩天楼、三明治、耳语线/区域和线/模 3 线、黑白点、对角、反马步/反王步等），再输入已知数字。空格自动显示一种解。',
   };
 
   const T = {
@@ -83,7 +83,7 @@ window.SudokuApp = (function () {
       thermo:    { en: 'Thermo',       zh: '温度计' },
       sky:       { en: 'Skyscraper',   zh: '摩天楼' },
       sandwich:  { en: 'Sandwich',     zh: '三明治' },
-      whisper:   { en: 'Whisper',      zh: '德国耳语线' },
+      whisper:   { en: 'Whisper',      zh: '耳语线' },
       regionSum: { en: 'Region Sum',   zh: '区域和线' },
       modular:   { en: 'Modular',      zh: '模 3 线' },
       renban:    { en: 'Renban',       zh: '连番线' },
@@ -136,8 +136,8 @@ window.SudokuApp = (function () {
                 zh: '在任意外圈格中输入 1..N 的摩天楼可见数，留空清除。' },
       sandwich: { en: 'Type the sum of digits strictly between 1 and N in that row/column. Blank clears.',
                   zh: '在外圈格中输入该行/列 1 与 N 之间数字的和，留空清除。' },
-      whisper:  { en: 'Click or drag along adjacent cells (orthogonal or diagonal). On the green line, neighbours must differ by ≥ ⌈N/2⌉.',
-                  zh: '点击或拖动相邻格（正交或对角）。绿线上相邻两格的差必须 ≥ ⌈N/2⌉。' },
+      whisper:  { en: 'Click or drag along adjacent cells (orthogonal or diagonal). Along the line, the absolute difference of every two neighbouring cells must satisfy the chosen condition: "difference ≥ k" (at least k apart) or "difference ≤ k" (at most k apart). Presets: German whisper ≥5, Dutch whisper ≥4, plus ≥3 / ≥2 / ≤2 / ≤1; you can also type any k. Each line keeps its own condition, shown at its first cell (e.g. ≥5).',
+                  zh: '点击或拖动相邻格（正交或对角）画线。线上任意相邻两格之差的绝对值必须满足所选条件：『差值 ≥ k』（至少相差 k）或『差值 ≤ k』（至多相差 k）。预设：德国耳语线 ≥5、荷兰耳语线 ≥4，另有 ≥3 / ≥2 / ≤2 / ≤1；也可直接输入任意 k。每条线记住自己的条件，并在首格角落标出（如 ≥5）。' },
       regionSum:{ en: 'Click or drag along adjacent cells (orthogonal or diagonal). The blue line’s portion inside each region must share one sum.',
                   zh: '点击或拖动相邻格（正交或对角）。蓝线在每个宫格内的分段和必须相等。' },
       modular:  { en: 'Click or drag along adjacent cells (orthogonal or diagonal). Any 3 consecutive cells on the purple line must cover residues {0,1,2} mod 3.',
@@ -259,6 +259,10 @@ window.SudokuApp = (function () {
     finishBet:  { en: 'Finish between line', zh: '完成介于线' },
     finishLo:   { en: 'Finish lockout',   zh: '完成禁区线' },
     finishSeq:  { en: 'Finish sequence',  zh: '完成等差线' },
+    whisperGe:  { en: 'Diff ≥',            zh: '差值 ≥' },
+    whisperLe:  { en: 'Diff ≤',            zh: '差值 ≤' },
+    whisperGerman: { en: 'German whisper ≥5', zh: '德国耳语线 ≥5' },
+    whisperDutch:  { en: 'Dutch whisper ≥4',  zh: '荷兰耳语线 ≥4' },
     finishExt:  { en: 'Finish line',      zh: '完成线' },
     delLastExt: { en: 'Delete last line', zh: '删除上一条线' },
     extHigh:    { en: 'Ends higher (▲)',  zh: '两端都大（▲）' },
@@ -267,7 +271,6 @@ window.SudokuApp = (function () {
 
   /* Which puzzle field each line-based tool uses. */
   const LINE_FIELD = {
-    whisper:    'whispers',
     regionSum:  'regionSums',
     modular:    'modulars',
     renban:     'renbans',
@@ -287,7 +290,7 @@ window.SudokuApp = (function () {
   const LINE_TOOLS_ANCHORED = new Set(['slowThermo']);
   /* Tools whose draft lives in `state.lineDraft` and is painted with the
      generic line builder (addLineCellLight) / drawBetweenLikeLines. */
-  function isDraftLineTool(tool) { return LINE_TOOLS.has(tool) || tool === 'extremeEnds'; }
+  function isDraftLineTool(tool) { return LINE_TOOLS.has(tool) || tool === 'extremeEnds' || tool === 'whisper'; }
 
   const EXAMPLES = {
     9: [
@@ -326,6 +329,11 @@ window.SudokuApp = (function () {
       /* Extreme-ends line mode: 'high' = both ends above all middles,
          'low' = both ends below all middles. */
       extremeKind: 'high',
+      /* Whisper condition for the line currently being drawn:
+         op 'ge' → |a-b| >= value, op 'le' → |a-b| <= value.
+         whisperVal === null means "sensible default" = ceil(N/2). */
+      whisperOp: 'ge',
+      whisperVal: null,
       /* Arrow tool has two phases: 0 = drawing base pill; 1 = drawing shaft. */
       arrowDraft: { phase: 0, base: [], path: [] },
       /* Quadruple tool: digits pending assignment, next click drops the mark. */
@@ -417,6 +425,8 @@ window.SudokuApp = (function () {
         state.cageDraft = { cells: [], sum: '' };
         state.thermoDraft = { cells: [] };
         state.lineDraft = { cells: [] };
+        state.whisperOp = 'ge';
+        state.whisperVal = null;
         state.arrowDraft = { phase: 0, base: [], path: [] };
         state.quadDraft = { digits: '' };
         state.kropkiFirst = -1;
@@ -465,6 +475,8 @@ window.SudokuApp = (function () {
         state.cageDraft = { cells: [], sum: '' };
         state.thermoDraft = { cells: [] };
         state.lineDraft = { cells: [] };
+        state.whisperOp = 'ge';
+        state.whisperVal = null;
         state.arrowDraft = { phase: 0, base: [], path: [] };
         state.quadDraft = { digits: '' };
         state.kropkiFirst = -1;
@@ -600,6 +612,7 @@ window.SudokuApp = (function () {
     if (state.tool === 'sandwich')  fillSandwichPanel(p);
     if (LINE_TOOLS.has(state.tool)) fillLinePanel(p);
     if (state.tool === 'extremeEnds') fillExtremeEndsPanel(p);
+    if (state.tool === 'whisper')    fillWhisperPanel(p);
     if (state.tool === 'arrow')     fillArrowPanel(p);
     if (state.tool === 'quadruple') fillQuadruplePanel(p);
     if (state.tool === 'kropki')    fillKropkiPanel(p);
@@ -951,6 +964,8 @@ window.SudokuApp = (function () {
     state.cageDraft = { cells: [], sum: '' };
     state.thermoDraft = { cells: [] };
     state.lineDraft = { cells: [] };
+    state.whisperOp = 'ge';
+    state.whisperVal = null;
     state.arrowDraft = { phase: 0, base: [], path: [] };
     state.quadDraft = { digits: '' };
     state.kropkiFirst = -1;
@@ -1010,7 +1025,10 @@ window.SudokuApp = (function () {
       const dropFromLines = (arr) => arr.map(l => l.filter(x => x !== i)).filter(l => l.length >= 2);
       pz.cages = dropFromCells(pz.cages);
       pz.thermos     = dropFromLines(pz.thermos);
-      pz.whispers    = dropFromLines(pz.whispers   || []);
+      pz.whispers    = (pz.whispers || []).map(w => {
+        const nw = normWhisper(pz.N, w);
+        return { cells: nw.cells.filter(x => x !== i), op: nw.op, value: nw.value };
+      }).filter(w => w.cells.length >= 2);
       pz.regionSums  = dropFromLines(pz.regionSums || []);
       pz.modulars    = dropFromLines(pz.modulars   || []);
       pz.renbans     = dropFromLines(pz.renbans    || []);
@@ -1222,6 +1240,133 @@ window.SudokuApp = (function () {
     if (!field) return;
     if (state.lineDraft.cells.length < 2) return;
     state.puzzle[field].push([...state.lineDraft.cells]);
+    state.lineDraft = { cells: [] };
+    rebuild();
+  }
+
+  /* ---------- Whisper line tool ----------
+     Each line carries its own difference condition: for every adjacent pair
+     along the line, |a-b| >= value (op 'ge') or |a-b| <= value (op 'le').
+     Presets include German whisper (≥5) and Dutch whisper (≥4); any k in
+     0..N-1 can be typed. */
+  function currentWhisperValue() {
+    const N = state.puzzle.N;
+    const maxDiff = Math.max(0, N - 1);
+    const def = Math.min(whisperMin(N), maxDiff);
+    const v = state.whisperVal != null ? state.whisperVal : def;
+    return Math.max(0, Math.min(maxDiff, v));
+  }
+  function whisperTagText(op, value) {
+    return (op === 'le' ? '≤' : '≥') + value;
+  }
+  /* Refresh the "Current condition / path length" line in place (used while
+     typing in the threshold box, so the input keeps focus). */
+  function refreshWhisperSummary() {
+    const s = state.dom && state.dom.whisperSummary;
+    if (!s || !s.isConnected) return;
+    const val = currentWhisperValue();
+    const rel = state.whisperOp === 'le' ? '≤' : '≥';
+    s.textContent = L({
+      en: `Current: ${rel} ${val} · Path length: ${state.lineDraft.cells.length}`,
+      zh: `当前条件：${rel} ${val} · 路径长度：${state.lineDraft.cells.length}`,
+    });
+  }
+
+  function fillWhisperPanel(p) {
+    const N = state.puzzle.N;
+    const maxDiff = Math.max(0, N - 1);
+    const curVal = currentWhisperValue();
+    p.appendChild(el('span', null, L({ en: 'Condition', zh: '差值条件' }) + ':'));
+    [
+      { op: 'ge', label: T.whisperGe },
+      { op: 'le', label: T.whisperLe },
+    ].forEach(({ op, label }) => {
+      const chip = el('button', 'chip' + (state.whisperOp === op ? ' active' : ''));
+      chip._label = label;
+      chip.textContent = L(label);
+      chip.addEventListener('click', () => {
+        state.whisperOp = op;
+        fillToolPanel();
+        drawLines();
+      });
+      p.appendChild(chip);
+    });
+    const valInp = el('input');
+    valInp.type = 'number';
+    valInp.min = 0;
+    valInp.max = maxDiff;
+    valInp.value = String(curVal);
+    valInp.style.width = '3.5rem';
+    valInp.title = L({
+      en: `Absolute difference between neighbouring cells (0..${maxDiff})`,
+      zh: `相邻两格数字之差的绝对值（0..${maxDiff}）`,
+    });
+    valInp.addEventListener('input', () => {
+      if (valInp.value === '') return;
+      const v = Number(valInp.value);
+      if (!Number.isFinite(v)) return;
+      state.whisperVal = Math.max(0, Math.min(maxDiff, Math.round(v)));
+      refreshWhisperSummary();
+      drawLines();
+    });
+    p.appendChild(valInp);
+    const presets = [
+      { op: 'ge', value: 5, label: T.whisperGerman },
+      { op: 'ge', value: 4, label: T.whisperDutch  },
+      { op: 'ge', value: 3, label: { en: 'Diff ≥ 3', zh: '差 ≥ 3' } },
+      { op: 'ge', value: 2, label: { en: 'Diff ≥ 2', zh: '差 ≥ 2' } },
+      { op: 'le', value: 2, label: { en: 'Diff ≤ 2', zh: '差 ≤ 2' } },
+      { op: 'le', value: 1, label: { en: 'Diff ≤ 1', zh: '差 ≤ 1' } },
+    ];
+    presets.forEach(pr => {
+      const chip = el('button', 'chip' + (state.whisperOp === pr.op && curVal === pr.value ? ' active' : ''));
+      chip._label = pr.label;
+      chip.textContent = L(pr.label);
+      if (pr.value > maxDiff) {
+        chip.disabled = true;
+        chip.title = L({
+          en: `Needs a difference of ${pr.value}, but a ${N}×${N} grid allows at most ${maxDiff}.`,
+          zh: `需要差值 ${pr.value}，但 ${N}×${N} 盘面最大差值只有 ${maxDiff}。`,
+        });
+      } else {
+        chip.addEventListener('click', () => {
+          state.whisperOp = pr.op;
+          state.whisperVal = pr.value;
+          fillToolPanel();
+          drawLines();
+        });
+      }
+      p.appendChild(chip);
+    });
+    const draft = state.lineDraft;
+    const summary = el('span', null, '');
+    state.dom.whisperSummary = summary;
+    p.appendChild(summary);
+    refreshWhisperSummary();
+    p.appendChild(btn(T.finishLine, { onClick: finishWhisper }));
+    if (draft.cells.length) {
+      p.appendChild(btn(T.delSel, {
+        secondary: true,
+        onClick: () => { draft.cells.pop(); rebuild(); },
+      }));
+    }
+    const existing = (state.puzzle.whispers || []).length;
+    if (existing) {
+      p.appendChild(btn(T.delLine, {
+        secondary: true,
+        onClick: () => { state.puzzle.whispers.pop(); rebuild(); },
+      }));
+    }
+  }
+
+  function finishWhisper() {
+    const cells = state.lineDraft.cells;
+    if (cells.length < 2) return;
+    state.puzzle.whispers.push({
+      cells: [...cells],
+      op: state.whisperOp,
+      value: currentWhisperValue(),
+    });
     state.lineDraft = { cells: [] };
     rebuild();
   }
@@ -2812,7 +2957,7 @@ window.SudokuApp = (function () {
     svg.setAttribute('height', total);
     svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
 
-    const drawOne = (cls, path, active) => {
+    const drawOne = (cls, path, active, tagText) => {
       if (path.length < 1) return;
       const pts = path.map(i => {
         const r = (i / N) | 0, c = i % N;
@@ -2826,19 +2971,25 @@ window.SudokuApp = (function () {
       line.setAttribute('stroke-linejoin', 'round');
       svg.appendChild(line);
       /* Small type-tag near the first cell so intersecting lines stay
-         identifiable even when colors overlap. */
+         identifiable even when colors overlap. Whisper lines use a two-char
+         condition tag instead of the generic "W" (e.g. ≥5 / ≤2). */
       const first = path[0];
       const fr = (first / N) | 0, fc = first % N;
+      const tag = tagText != null ? tagText : (LINE_TAG_GLYPH[cls] || '');
+      const multi = tag.length > 1;
       const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
       t.setAttribute('class', 'line-tag ' + cls);
-      t.setAttribute('x', fc * size + size * 0.12);
-      t.setAttribute('y', fr * size + size * 0.28);
-      t.setAttribute('font-size', Math.max(8, size * 0.28));
-      t.textContent = LINE_TAG_GLYPH[cls] || '';
+      t.setAttribute('x', fc * size + size * (multi ? 0.05 : 0.12));
+      t.setAttribute('y', fr * size + size * (multi ? 0.19 : 0.28));
+      t.setAttribute('font-size', Math.max(8, size * (multi ? 0.23 : 0.28)));
+      t.textContent = tag;
       svg.appendChild(t);
     };
 
-    whispers   .forEach(l => drawOne('whisper',    l, false));
+    (whispers || []).forEach(w => {
+      const nw = normWhisper(N, w);
+      drawOne('whisper', nw.cells, false, whisperTagText(nw.op, nw.value));
+    });
     regionSums .forEach(l => drawOne('regionsum',  l, false));
     modulars   .forEach(l => drawOne('modular',    l, false));
     renbans    .forEach(l => drawOne('renban',     l, false));
@@ -2849,12 +3000,16 @@ window.SudokuApp = (function () {
     /* Preview the current draft in its own line class so users see which
        constraint they're building without having to squint at the tab. */
     const draftClsByTool = {
-      whisper: 'whisper', regionSum: 'regionsum', modular: 'modular',
+      regionSum: 'regionsum', modular: 'modular',
       renban: 'renban', palindrome: 'palindrome', entropic: 'entropic',
       parityLine: 'parityline',
     };
     const draftCls = draftClsByTool[state.tool];
     if (draftCls) drawOne(draftCls, state.lineDraft.cells, true);
+    if (state.tool === 'whisper') {
+      drawOne('whisper', state.lineDraft.cells, true,
+        whisperTagText(state.whisperOp, currentWhisperValue()));
+    }
 
     grid.appendChild(svg);
   }
@@ -4930,6 +5085,8 @@ window.SudokuApp = (function () {
         state.cageDraft = { cells: [], sum: '' };
         state.thermoDraft = { cells: [] };
         state.lineDraft = { cells: [] };
+        state.whisperOp = 'ge';
+        state.whisperVal = null;
         state.arrowDraft = { phase: 0, base: [], path: [] };
         state.quadDraft = { digits: '' };
         state.kropkiFirst = -1;

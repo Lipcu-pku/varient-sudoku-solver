@@ -6,7 +6,9 @@
  *   - Jigsaw regions (arbitrary partition of the N×N grid into N groups of N cells)
  *   - Killer cages (subset of cells with a target sum, no repeats inside a cage)
  *   - Thermometers (path of cells with strictly increasing values from bulb to tip)
- *   - German whisper lines (adjacent cells differ by ≥ ⌈N/2⌉)
+ *   - Whisper lines: adjacent cells' absolute difference must be ≥ or ≤ a
+ *     per-line threshold (presets: German whisper ≥5, Dutch whisper ≥4;
+ *     legacy lines default to the classic ≥ ⌈N/2⌉)
  *   - Region sum lines (segments of the line inside each region share a sum)
  *   - Modular lines (every 3 consecutive cells cover residues {0,1,2} mod 3)
  *   - Kropki dots between adjacent cells (white = consecutive, black = ratio 2)
@@ -35,7 +37,9 @@
  *     regions:  Int8Array(N*N),   // region index for each cell (0..N-1); default rectangular boxes
  *     cages:    [{ cells:[idx,...], sum:number|null }, ...],
  *     thermos:  [[idx,...], ...],           // bulb first
- *     whispers: [[idx,...], ...],           // adjacency-diff line
+ *     whispers: [{ cells:[idx,...], op:'ge'|'le', value:number }, ...],
+ *                                           // |a-b| >= value ('ge') or <= value ('le')
+ *                                           // legacy plain arrays mean German whisper: ge, ⌈N/2⌉
  *     regionSums:[[idx,...], ...],          // same-sum-per-region-segment line
  *     modulars: [[idx,...], ...],           // residue-cycle line
  *     kropki:   [{ a, b, kind }, ...],      // kind: 'w' | 'b' (adjacent cells only)
@@ -198,8 +202,23 @@ self.SudokuCore = (function () {
     return self.SudokuConstraints ? self.SudokuConstraints.all() : [];
   }
 
-  /* Whisper minimum difference between adjacent cells: ⌈N/2⌉. */
+  /* Classic German-whisper minimum difference: ⌈N/2⌉. Also the default used
+     for legacy whisper lines stored as plain cell arrays. */
   function whisperMin(N) { return (N + 1) >> 1; }
+
+  /* Normalize one whisper-line entry. Accepts the legacy form [idx,...] and
+     the current form { cells, op:'ge'|'le', value }. Always returns
+     { cells, op, value } with value clamped to 0..N-1. */
+  function normWhisper(N, entry) {
+    if (Array.isArray(entry)) return { cells: entry, op: 'ge', value: whisperMin(N) };
+    const cells = entry && Array.isArray(entry.cells) ? entry.cells : [];
+    let value = entry && entry.value != null ? (entry.value | 0) : whisperMin(N);
+    if (value < 0) value = 0;
+    if (value > N - 1) value = N - 1;
+    return { cells, op: entry && entry.op === 'le' ? 'le' : 'ge', value };
+  }
+  /* Does |a-b| = diff satisfy a whisper rule? */
+  function whisperOK(diff, op, value) { return op === 'le' ? diff <= value : diff >= value; }
 
   /* Fresh puzzle at a new size, dropping variant data that no longer fits. */
   function resize(p, N, boxR, boxC) {
@@ -238,7 +257,7 @@ self.SudokuCore = (function () {
     const nCols = p.cols != null ? p.cols : N;
     const total = nRows * nCols;
     const deleted = p.deleted || new Uint8Array(total);
-    const whispers   = p.whispers   || [];
+    const whisperLines = (p.whispers || []).map(w => normWhisper(N, w));
     const regionSums = p.regionSums || [];
     const modulars   = p.modulars   || [];
     const kropki     = p.kropki     || [];
@@ -249,7 +268,6 @@ self.SudokuCore = (function () {
                                          left:new Uint8Array(nRows), right:new Uint8Array(nRows) };
     const rainbow    = p.rainbow    || new Int8Array(total);
     const notes      = p.notes      || null;
-    const wMin = whisperMin(N);
     const conflicts = new Set();
     const rowMaps  = Array.from({ length: nRows }, () => new Map());
     const colMaps  = Array.from({ length: nCols }, () => new Map());
@@ -338,12 +356,14 @@ self.SudokuCore = (function () {
       }
     }
 
-    /* Whisper lines: consecutive cells differ by ≥ wMin when both filled. */
-    for (const line of whispers) {
-      for (let k = 1; k < line.length; k++) {
-        const a = line[k - 1], b = line[k];
+    /* Whisper lines: consecutive cells must satisfy the line's difference
+       rule (|a-b| >= value or |a-b| <= value) when both are filled. */
+    for (const line of whisperLines) {
+      const cells = line.cells;
+      for (let k = 1; k < cells.length; k++) {
+        const a = cells[k - 1], b = cells[k];
         const va = values[a], vb = values[b];
-        if (va && vb && Math.abs(va - vb) < wMin) clash(a, b);
+        if (va && vb && !whisperOK(Math.abs(va - vb), line.op, line.value)) clash(a, b);
       }
     }
 
@@ -611,7 +631,7 @@ self.SudokuCore = (function () {
     const nCols = p.cols != null ? p.cols : N;
     const total = nRows * nCols;
     const deleted = p.deleted || new Uint8Array(total);
-    const whispers   = p.whispers   || [];
+    const whisperLines = (p.whispers || []).map(w => normWhisper(N, w));
     const regionSums = p.regionSums || [];
     const modulars   = p.modulars   || [];
     const kropki     = p.kropki     || [];
@@ -622,7 +642,6 @@ self.SudokuCore = (function () {
                                          left:new Uint8Array(nRows), right:new Uint8Array(nRows) };
     const rainbow    = p.rainbow    || new Int8Array(total);
     const notes      = p.notes      || null;
-    const wMin = whisperMin(N);
     /* Region count for the box mask arrays. On classic puzzles this is N;
        on irregular puzzles it's (existing cells / digits). */
     let regionCount = 0;
@@ -670,12 +689,15 @@ self.SudokuCore = (function () {
     thermos.forEach((t, ti) => t.forEach((i, pos) => thermoAt[i].push([ti, pos])));
     const thermoValues = thermos.map(t => new Uint8Array(t.length));
 
-    /* Whisper lookup: adjacency pairs by cell (undirected). */
+    /* Whisper lookup: adjacency pairs by cell (undirected), each carrying the
+       rule of the line it belongs to: { other, op, value }. */
     const whisperNbrs = Array.from({ length: total }, () => []);
-    for (const line of whispers) {
-      for (let k = 1; k < line.length; k++) {
-        whisperNbrs[line[k-1]].push(line[k]);
-        whisperNbrs[line[k]].push(line[k-1]);
+    for (const wl of whisperLines) {
+      const cells = wl.cells;
+      for (let k = 1; k < cells.length; k++) {
+        const a = cells[k - 1], b = cells[k];
+        whisperNbrs[a].push({ other: b, op: wl.op, value: wl.value });
+        whisperNbrs[b].push({ other: a, op: wl.op, value: wl.value });
       }
     }
 
@@ -832,10 +854,13 @@ self.SudokuCore = (function () {
         if (before && v <= before) return false;
         if (after  && v >= after)  return false;
       }
-      /* Whisper: any filled neighbor along a whisper line must differ by ≥ wMin. */
+      /* Whisper: any filled neighbour along a whisper line must satisfy that
+         line's difference rule (|a-b| >= value, or <= value). */
       for (const nb of whisperNbrs[i]) {
-        const gv = grid[nb];
-        if (gv && Math.abs(gv - v) < wMin) return false;
+        const gv = grid[nb.other];
+        if (!gv) continue;
+        const diff = Math.abs(gv - v);
+        if (nb.op === 'le' ? diff > nb.value : diff < nb.value) return false;
       }
       /* Kropki: any filled dot-partner must satisfy the dot's rule. */
       for (const { other, kind } of kropkiNbrs[i]) {
@@ -1049,12 +1074,21 @@ self.SudokuCore = (function () {
       }
       const ci = cageOf[i];
       if (ci >= 0) used |= cageMask[ci];
-      /* Whisper: exclude any v within (wMin-1) of a filled neighbor. */
+      /* Whisper: exclude values that violate a filled neighbour's rule. */
       for (const nb of whisperNbrs[i]) {
-        const gv = grid[nb]; if (!gv) continue;
-        const lo = Math.max(1, gv - (wMin - 1));
-        const hi = Math.min(N, gv + (wMin - 1));
-        for (let x = lo; x <= hi; x++) used |= bit(x);
+        const gv = grid[nb.other]; if (!gv) continue;
+        if (nb.op === 'le') {
+          /* need |gv - x| <= value → only values inside [gv-value, gv+value] */
+          let ok = 0;
+          const lo = Math.max(1, gv - nb.value), hi = Math.min(N, gv + nb.value);
+          for (let x = lo; x <= hi; x++) ok |= bit(x);
+          used |= (~ok) & full;
+        } else {
+          /* need |gv - x| >= value → exclude gv-(value-1) … gv+(value-1) */
+          const lo = Math.max(1, gv - (nb.value - 1));
+          const hi = Math.min(N, gv + (nb.value - 1));
+          for (let x = lo; x <= hi; x++) used |= bit(x);
+        }
       }
       /* Kropki: exclude values that don't satisfy each filled partner's rule. */
       for (const { other, kind } of kropkiNbrs[i]) {
@@ -1628,7 +1662,16 @@ self.SudokuCore = (function () {
     if (!equalRegions(p.regions, defRegions)) out.regions = [...p.regions];
     if (p.cages && p.cages.length)       out.cages   = p.cages;
     if (p.thermos && p.thermos.length)   out.thermos = p.thermos;
-    if (p.whispers   && p.whispers.length)   out.whispers   = p.whispers;
+    if (p.whispers && p.whispers.length) {
+      /* German whisper (≥ ⌈N/2⌉) keeps the compact legacy array form;
+         other conditions become { cells, op, value }. */
+      const N = p.N;
+      out.whispers = p.whispers.map(w => {
+        const nw = normWhisper(N, w);
+        if (nw.op === 'ge' && nw.value === whisperMin(N)) return [...nw.cells];
+        return { cells: [...nw.cells], op: nw.op, value: nw.value };
+      });
+    }
     if (p.regionSums && p.regionSums.length) out.regionSums = p.regionSums;
     if (p.modulars   && p.modulars.length)   out.modulars   = p.modulars;
     if (p.kropki   && p.kropki.length)   out.kropki  = p.kropki;
@@ -1685,7 +1728,12 @@ self.SudokuCore = (function () {
     if (j.regions && j.regions.length === total) p.regions = Int8Array.from(j.regions);
     p.cages   = (j.cages || []).map(c => ({ cells:[...c.cells], sum: c.sum ?? null }));
     p.thermos = (j.thermos || []).map(t => [...t]);
-    p.whispers   = (j.whispers   || []).map(t => [...t]);
+    /* Whisper lines: accept legacy [idx,...] entries (German whisper) and
+       { cells, op, value } entries from newer links. */
+    p.whispers = (j.whispers || []).map(w => {
+      const nw = normWhisper(digits, w);
+      return { cells: [...nw.cells], op: nw.op, value: nw.value };
+    });
     p.regionSums = (j.regionSums || []).map(t => [...t]);
     p.modulars   = (j.modulars   || []).map(t => [...t]);
     p.kropki     = (j.kropki || []).map(d => ({ a: d.a, b: d.b, kind: d.kind }));
@@ -1894,7 +1942,7 @@ self.SudokuCore = (function () {
     MIN_N, MAX_N, CHARS,
     digitToChar, charToDigit, isDigitKey,
     rectRegions, regionsValid, defaultDigits,
-    newPuzzle, resize, whisperMin,
+    newPuzzle, resize, whisperMin, normWhisper,
     findConflicts, findSolutions, findDetermined,
     serialize, deserialize,
     compileCustomRule, findCustomConflicts,
