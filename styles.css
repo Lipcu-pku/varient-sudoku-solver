@@ -959,11 +959,27 @@ section {
 .blk-svg .blk-line.lockout  { stroke: #a3a3a3; stroke-dasharray: 4 3; }
 .blk-svg .blk-line.sequence { stroke: #64748b; stroke-dasharray: 6 3 2 3; }
 .blk-svg .blk-line.active   { stroke: var(--accent); }
+/* Extreme-ends lines: amber ▲ = both ends higher than every middle digit;
+   indigo ▼ = both ends lower than every middle digit. The rule for `.active`
+   is declared after the mode rules (same specificity) so a draft being drawn
+   turns accent-coloured. */
+.blk-svg .blk-line.extreme.high { stroke: #d97706; }
+.blk-svg .blk-line.extreme.low  { stroke: #6366f1; }
+.blk-svg .blk-line.extreme.active { stroke: var(--accent); }
 .blk-svg .blk-cap {
   stroke: #64748b;
   fill: var(--surface);
   stroke-width: 1.8;
 }
+.blk-svg .blk-cap.extreme.high { stroke: #d97706; }
+.blk-svg .blk-cap.extreme.low  { stroke: #6366f1; }
+.blk-svg .blk-tag {
+  font-family: "SF Mono", "Consolas", monospace;
+  font-weight: 700;
+  pointer-events: none;
+}
+.blk-svg .blk-tag.high { fill: #d97706; }
+.blk-svg .blk-tag.low  { fill: #6366f1; }
 
 
 /* Outer-edge slot used by the Little Killer tool. In view-only mode the slot

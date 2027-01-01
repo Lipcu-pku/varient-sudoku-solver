@@ -106,6 +106,7 @@ window.SudokuApp = (function () {
       between:   { en: 'Between',      zh: '介于线' },
       lockout:   { en: 'Lockout',      zh: '禁区线' },
       sequence:  { en: 'Sequence',     zh: '等差线' },
+      extremeEnds:{ en: 'Extreme ends', zh: '两端极值' },
       xsum:      { en: 'X-Sums',       zh: 'X 和' },
       countCircle:{ en: 'Count Circle', zh: '计数圆' },
       custom:    { en: 'Custom Constraints', zh: '自定义限制' },
@@ -201,6 +202,10 @@ window.SudokuApp = (function () {
         en: 'Draw a line. Digits along the line form an arithmetic progression (any step, including 0).',
         zh: '绘制一条线。线上数字构成等差数列（差值任意，可为 0）。',
       },
+      extremeEnds: {
+        en: 'Click or drag along adjacent cells to draw a line (at least 3 cells; the first and last are the two ends). Pick "Ends higher (▲)": BOTH end digits are strictly greater than every middle digit on the line; or "Ends lower (▼)": BOTH ends are strictly less than every middle digit. Press "Finish line" to lock it.',
+        zh: '点击或拖动相邻格画线（至少 3 格，首尾为两端）。选择「两端都大（▲）」：线的两端数字都严格大于线上所有中间格；选择「两端都小（▼）」：两端都严格小于所有中间格。按「完成线」锁定。',
+      },
       xsum: {
         en: 'Type an X-sum clue into any outer edge cell: the first digit read from the outside is X, and the first X digits sum to the clue value.',
         zh: '在任意外圈格中输入 X 和线索：从外侧读到的第一位数字为 X，且前 X 个数字之和等于该线索值。',
@@ -254,6 +259,10 @@ window.SudokuApp = (function () {
     finishBet:  { en: 'Finish between line', zh: '完成介于线' },
     finishLo:   { en: 'Finish lockout',   zh: '完成禁区线' },
     finishSeq:  { en: 'Finish sequence',  zh: '完成等差线' },
+    finishExt:  { en: 'Finish line',      zh: '完成线' },
+    delLastExt: { en: 'Delete last line', zh: '删除上一条线' },
+    extHigh:    { en: 'Ends higher (▲)',  zh: '两端都大（▲）' },
+    extLow:     { en: 'Ends lower (▼)',   zh: '两端都小（▼）' },
   };
 
   /* Which puzzle field each line-based tool uses. */
@@ -276,6 +285,9 @@ window.SudokuApp = (function () {
   /* Line tools whose first cell has a distinct meaning (bulb / pillar), so
      the drafter should not close the loop back into it. */
   const LINE_TOOLS_ANCHORED = new Set(['slowThermo']);
+  /* Tools whose draft lives in `state.lineDraft` and is painted with the
+     generic line builder (addLineCellLight) / drawBetweenLikeLines. */
+  function isDraftLineTool(tool) { return LINE_TOOLS.has(tool) || tool === 'extremeEnds'; }
 
   const EXAMPLES = {
     9: [
@@ -308,8 +320,12 @@ window.SudokuApp = (function () {
       cageDraft: { cells: [], sum: '' },
       thermoDraft: { cells: [] },
       /* Generic line draft used by whisper / region-sum / modular /
-         renban / palindrome / entropic / parityLine tools. */
+         renban / palindrome / entropic / parityLine tools (and the
+         extreme-ends line tool, which reuses it). */
       lineDraft: { cells: [] },
+      /* Extreme-ends line mode: 'high' = both ends above all middles,
+         'low' = both ends below all middles. */
+      extremeKind: 'high',
       /* Arrow tool has two phases: 0 = drawing base pill; 1 = drawing shaft. */
       arrowDraft: { phase: 0, base: [], path: [] },
       /* Quadruple tool: digits pending assignment, next click drops the mark. */
@@ -517,7 +533,7 @@ window.SudokuApp = (function () {
      Each group renders as its own centered pill row inside `.tool-tabs-wrap`. */
   const TOOL_GROUPS = [
     { label: { en: 'Basic',      zh: '基础'   }, tools: ['digit', 'notes', 'region', 'rainbow', 'cage', 'extraRegion', 'grid'] },
-    { label: { en: 'Lines',      zh: '线约束' }, tools: ['thermo', 'slowThermo', 'whisper', 'regionSum', 'modular', 'renban', 'palindrome', 'entropic', 'parityLine', 'between', 'lockout', 'sequence'] },
+    { label: { en: 'Lines',      zh: '线约束' }, tools: ['thermo', 'slowThermo', 'whisper', 'regionSum', 'modular', 'renban', 'palindrome', 'entropic', 'parityLine', 'between', 'lockout', 'sequence', 'extremeEnds'] },
     { label: { en: 'Arrows',     zh: '箭头'   }, tools: ['arrow', 'hitpoint', 'sameArrow'] },
     { label: { en: 'Edge clues', zh: '外圈线索' }, tools: ['sky', 'sandwich', 'littleKiller', 'xsum'] },
     { label: { en: 'Edge marks', zh: '边标记' }, tools: ['kropki', 'compare', 'xv'] },
@@ -583,6 +599,7 @@ window.SudokuApp = (function () {
     if (state.tool === 'sky')       fillSkyPanel(p);
     if (state.tool === 'sandwich')  fillSandwichPanel(p);
     if (LINE_TOOLS.has(state.tool)) fillLinePanel(p);
+    if (state.tool === 'extremeEnds') fillExtremeEndsPanel(p);
     if (state.tool === 'arrow')     fillArrowPanel(p);
     if (state.tool === 'quadruple') fillQuadruplePanel(p);
     if (state.tool === 'kropki')    fillKropkiPanel(p);
@@ -1004,6 +1021,7 @@ window.SudokuApp = (function () {
       pz.slowThermos = dropFromLines(pz.slowThermos|| []);
       pz.lockoutLines= dropFromLines(pz.lockoutLines|| []);
       pz.sequenceLines=dropFromLines(pz.sequenceLines|| []);
+      pz.extremeEnds=(pz.extremeEnds||[]).map(e => ({ kind: e.kind, cells: e.cells.filter(x => x !== i) })).filter(e => e.cells.length >= 3);
       pz.kropki  = (pz.kropki  || []).filter(d => d.a !== i && d.b !== i);
       pz.compare = (pz.compare || []).filter(d => d.a !== i && d.b !== i);
       pz.xv      = (pz.xv      || []).filter(d => d.a !== i && d.b !== i);
@@ -1204,6 +1222,59 @@ window.SudokuApp = (function () {
     if (!field) return;
     if (state.lineDraft.cells.length < 2) return;
     state.puzzle[field].push([...state.lineDraft.cells]);
+    state.lineDraft = { cells: [] };
+    rebuild();
+  }
+
+  /* ---------- Extreme-ends line tool ----------
+     The first and last cells are the ends; every cell between them is a
+     middle. 'high' = both ends are strictly greater than every middle digit;
+     'low' = both ends are strictly less than every middle digit. */
+  function fillExtremeEndsPanel(p) {
+    [
+      { kind: 'high', label: T.extHigh },
+      { kind: 'low',  label: T.extLow  },
+    ].forEach(({ kind, label }) => {
+      const chip = el('button', 'chip' + (state.extremeKind === kind ? ' active' : ''));
+      chip._label = label;
+      chip.textContent = L(label);
+      chip.addEventListener('click', () => {
+        state.extremeKind = kind;
+        fillToolPanel();
+        drawBetweenLikeLines();
+      });
+      p.appendChild(chip);
+    });
+    const draft = state.lineDraft;
+    p.appendChild(el('span', null,
+      L({ en: `Path length: ${draft.cells.length}`,
+          zh: `路径长度：${draft.cells.length}` })));
+    p.appendChild(btn(T.finishExt, { onClick: finishExtremeEnds }));
+    if (draft.cells.length) {
+      p.appendChild(btn(T.delSel, {
+        secondary: true,
+        onClick: () => { draft.cells.pop(); rebuild(); },
+      }));
+    }
+    const existing = (state.puzzle.extremeEnds || []).length;
+    if (existing) {
+      p.appendChild(btn(T.delLastExt, {
+        secondary: true,
+        onClick: () => { state.puzzle.extremeEnds.pop(); rebuild(); },
+      }));
+    }
+  }
+
+  function finishExtremeEnds() {
+    const draft = state.lineDraft;
+    if (draft.cells.length < 3) {
+      setStatus(L({
+        en: 'A line needs at least 3 cells (two ends + at least one middle).',
+        zh: '线至少需要 3 格（两端 + 至少一个中间格）。',
+      }), 'err');
+      return;
+    }
+    state.puzzle.extremeEnds.push({ cells: [...draft.cells], kind: state.extremeKind });
     state.lineDraft = { cells: [] };
     rebuild();
   }
@@ -2530,7 +2601,7 @@ window.SudokuApp = (function () {
     });
     let selCells = [];
     if (state.tool === 'thermo') selCells = state.thermoDraft.cells;
-    else if (LINE_TOOLS.has(state.tool)) selCells = state.lineDraft.cells;
+    else if (isDraftLineTool(state.tool)) selCells = state.lineDraft.cells;
     else if (state.tool === 'cage') selCells = state.cageDraft.cells;
     else if (state.tool === 'arrow') selCells = state.arrowDraft.base.concat(state.arrowDraft.path);
     applySelEdges(selCells);
@@ -3438,27 +3509,33 @@ window.SudokuApp = (function () {
      between/lockout draw a line with special end markers (open circle for
      between, diamond for lockout). */
   function drawBetweenLikeLines() {
-    const { N, betweenLines, lockoutLines, sequenceLines } = state.puzzle;
+    const pz = state.puzzle;
+    const { N, betweenLines, lockoutLines, sequenceLines, extremeEnds } = pz;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
     const size = state.dom.cellSize;
-    const total = N * size;
+    const W = nCols * size, H = nRows * size;
     const grid = state.dom.grid;
     grid.querySelectorAll('.blk-svg').forEach(n => n.remove());
     const bs = betweenLines || [];
     const ls = lockoutLines || [];
     const ss = sequenceLines || [];
-    if (!bs.length && !ls.length && !ss.length &&
-        !['between', 'lockout', 'sequence'].includes(state.tool)) return;
+    const es = extremeEnds || [];
+    const TOOLS = ['between', 'lockout', 'sequence', 'extremeEnds'];
+    if (!bs.length && !ls.length && !ss.length && !es.length && !TOOLS.includes(state.tool)) return;
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'blk-svg');
-    svg.setAttribute('width', total);
-    svg.setAttribute('height', total);
-    svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
 
     const centerOf = i => {
-      const r = (i / N) | 0, c = i % N;
+      const r = (i / nCols) | 0, c = i % nCols;
       return [c * size + size / 2, r * size + size / 2];
     };
+    /* `cls` is the line family, optionally followed by the extreme mode
+       ('high' / 'low') as a second class. */
     const drawLine = (path, cls, active) => {
       if (path.length < 1) return;
       const pts = path.map(centerOf);
@@ -3469,25 +3546,48 @@ window.SudokuApp = (function () {
       pline.setAttribute('stroke-linecap', 'round');
       pline.setAttribute('stroke-linejoin', 'round');
       svg.appendChild(pline);
-      if (cls === 'between' || cls === 'lockout') {
-        /* Endpoint markers: circle for between, diamond for lockout. */
+      const parts = cls.split(' ');
+      const family = parts[0];
+      const mode = parts[1] || '';
+      if (family === 'between' || family === 'lockout' || family === 'extreme') {
+        /* Endpoint markers: circle for between, diamond for lockout, ring for
+           extreme ends (coloured by mode). */
         const first = pts[0], last = pts[pts.length - 1];
         for (const p of [first, last]) {
-          if (cls === 'between') {
+          if (family === 'between') {
             const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
             c.setAttribute('class', 'blk-cap between');
             c.setAttribute('cx', p[0]);
             c.setAttribute('cy', p[1]);
             c.setAttribute('r', size * 0.30);
             svg.appendChild(c);
-          } else {
+          } else if (family === 'lockout') {
             const d = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
             d.setAttribute('class', 'blk-cap lockout');
             const R = size * 0.28;
             d.setAttribute('points',
               `${p[0]},${p[1]-R} ${p[0]+R},${p[1]} ${p[0]},${p[1]+R} ${p[0]-R},${p[1]}`);
             svg.appendChild(d);
+          } else {
+            const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+            c.setAttribute('class', 'blk-cap extreme ' + mode);
+            c.setAttribute('cx', p[0]);
+            c.setAttribute('cy', p[1]);
+            c.setAttribute('r', size * 0.30);
+            svg.appendChild(c);
           }
+        }
+        if (family === 'extreme') {
+          /* Mode tag near the first cell: ▲ = both ends higher, ▼ = both
+             ends lower. */
+          const fr = (path[0] / nCols) | 0, fc = path[0] % nCols;
+          const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+          t.setAttribute('class', 'blk-tag ' + mode);
+          t.setAttribute('x', fc * size + size * 0.1);
+          t.setAttribute('y', fr * size + size * 0.3);
+          t.setAttribute('font-size', Math.max(8, size * 0.26));
+          t.textContent = mode === 'low' ? '▼' : '▲';
+          svg.appendChild(t);
         }
       }
     };
@@ -3495,10 +3595,16 @@ window.SudokuApp = (function () {
     bs.forEach(l => drawLine(l, 'between', false));
     ls.forEach(l => drawLine(l, 'lockout', false));
     ss.forEach(l => drawLine(l, 'sequence', false));
+    es.forEach(e => drawLine(e.cells || [],
+      'extreme ' + (e.kind === 'low' ? 'low' : 'high'), false));
     /* Preview for in-progress draft. */
     if (state.tool === 'between')  drawLine(state.lineDraft.cells, 'between',  true);
     if (state.tool === 'lockout')  drawLine(state.lineDraft.cells, 'lockout',  true);
     if (state.tool === 'sequence') drawLine(state.lineDraft.cells, 'sequence', true);
+    if (state.tool === 'extremeEnds') {
+      drawLine(state.lineDraft.cells,
+        'extreme ' + (state.extremeKind === 'low' ? 'low' : 'high'), true);
+    }
 
     grid.appendChild(svg);
   }
@@ -3649,7 +3755,7 @@ window.SudokuApp = (function () {
       else if (state.tool === 'cage') { e.preventDefault(); beginCageDrag(i); }
       else if (state.tool === 'extraRegion') { e.preventDefault(); beginERDrag(i); }
       else if (state.tool === 'thermo') { e.preventDefault(); state.pathDrag = true; addThermoCellLight(i); }
-      else if (LINE_TOOLS.has(state.tool)) {
+      else if (isDraftLineTool(state.tool)) {
         e.preventDefault(); state.pathDrag = true; addLineCellLight(i);
       }
       else if (state.tool === 'arrow') { e.preventDefault(); state.pathDrag = true; addArrowCellLight(i); }
@@ -3671,7 +3777,7 @@ window.SudokuApp = (function () {
       else if (state.tool === 'region' && state.regionDrag) paintRegionLight(i);
       else if (state.tool === 'rainbow' && state.rainbowDrag) paintRainbowLight(i);
       else if (state.tool === 'thermo' && state.pathDrag) addThermoCellLight(i);
-      else if (state.pathDrag && LINE_TOOLS.has(state.tool)) addLineCellLight(i);
+      else if (state.pathDrag && isDraftLineTool(state.tool)) addLineCellLight(i);
       else if (state.tool === 'arrow' && state.pathDrag) addArrowCellLight(i);
       else if (state.tool === 'parity' && state.parityDrag) paintParityLight(i);
       else if (state.tool === 'colIndex' && state.colIndexDrag) paintIndexLight(i, 'colIndex');
@@ -3937,9 +4043,13 @@ window.SudokuApp = (function () {
     drawThermos();
     drawLines();
     drawArrows();
+    /* Slow thermos and between/lockout/sequence/extreme-ends lines also show
+       a live preview of the draft while it is being drawn. */
+    drawSlowThermos();
+    drawBetweenLikeLines();
     state.dom.cells.forEach(c => { if (c) c.classList.remove('sel', 'sel-t', 'sel-b', 'sel-l', 'sel-r'); });
     if (state.tool === 'thermo') applySelEdges(state.thermoDraft.cells);
-    else if (LINE_TOOLS.has(state.tool)) applySelEdges(state.lineDraft.cells);
+    else if (isDraftLineTool(state.tool)) applySelEdges(state.lineDraft.cells);
     else if (state.tool === 'arrow') applySelEdges(state.arrowDraft.base.concat(state.arrowDraft.path));
     fillToolPanel();
   }
@@ -4222,6 +4332,7 @@ window.SudokuApp = (function () {
       (p.betweenLines && p.betweenLines.length) ||
       (p.lockoutLines && p.lockoutLines.length) ||
       (p.sequenceLines && p.sequenceLines.length) ||
+      (p.extremeEnds && p.extremeEnds.length) ||
       (p.countCircles && Array.prototype.some.call(p.countCircles, v => !!v)) ||
       (p.customRules && p.customRules.some(r => r && r.code && r.enabled !== false)) ||
       p.flags.diagonal || p.flags.antiKnight || p.flags.antiKing || p.flags.antiConsecutive || p.flags.disjoint ||

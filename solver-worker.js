@@ -39,6 +39,7 @@ importScripts(
   'constraints/between.js',
   'constraints/lockout.js',
   'constraints/sequence.js',
+  'constraints/extreme-ends.js',
   'constraints/xsums.js',
   'constraints/count-circle.js',
   'sudoku-core.js'

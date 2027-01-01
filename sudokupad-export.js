@@ -53,6 +53,8 @@
     lockout:      { color: '#f43f5e', label: { en: 'rose',         zh: '玫红色' } },
     sequence:     { color: '#14b8a6', label: { en: 'teal',         zh: '青绿色' } },
     hitpoint:     { color: '#1e40af', label: { en: 'dark blue',    zh: '深蓝色' } },
+    extremeHigh:  { color: '#b45309', label: { en: 'amber',        zh: '琥珀色' } },
+    extremeLow:   { color: '#4338ca', label: { en: 'indigo',       zh: '靛蓝色' } },
     sameArrow:    { color: '#4c1d95', label: { en: 'deep violet',  zh: '深紫色' } },
     countCircle:  { color: '#000000', label: { en: 'black circle', zh: '黑圆' } },
     indexCol:     { color: '#009688', label: { en: 'teal "C"',     zh: '青色 C' } },
@@ -82,6 +84,8 @@
                      zh: `${DECO.lockout.label.zh}线：端点差 ≥ 4；中间数字在端点区间之外。` },
       sequence:    { en: `${DECO.sequence.label.en} line — digits form an arithmetic sequence.`,
                      zh: `${DECO.sequence.label.zh}线：数字构成等差数列。` },
+      extremeEnds: { en: `${DECO.extremeHigh.label.en} line (▲ at one end) — BOTH endpoints are strictly greater than every middle digit; ${DECO.extremeLow.label.en} line (▼ at one end) — BOTH endpoints are strictly less than every middle digit.`,
+                     zh: `${DECO.extremeHigh.label.zh}线（一端标 ▲）：两端数字都严格大于线上所有中间格；${DECO.extremeLow.label.zh}线（一端标 ▼）：两端数字都严格小于所有中间格。` },
       hitpoint:    { en: `${DECO.hitpoint.label.en} short arrows — the arrow cell's digit equals the total of "hits" along its directions (a hit is a downstream cell whose digit equals its distance).`,
                      zh: `${DECO.hitpoint.label.zh}短箭头：起点数字 = 各方向上「命中数」之和（命中：下游格数字 = 距离）。` },
       sameArrow:   { en: `${DECO.sameArrow.label.en} short arrows — if the arrow cell's digit is V, the cell V squares along the arrow must also be V.`,
@@ -330,6 +334,24 @@
     addDecoLine(p.slowThermos,   DECO.slowThermo,  'slow-thermo', 'slowThermo');
     addDecoLine(p.lockoutLines,  DECO.lockout,     'lockout',     'lockout');
     addDecoLine(p.sequenceLines, DECO.sequence,    'sequence',    'sequence');
+
+    /* Extreme-ends lines: amber = both ends higher than all middles,
+       indigo = both ends lower than all middles. */
+    if ((p.extremeEnds || []).length) {
+      let any = false;
+      for (const e of p.extremeEnds) {
+        const cells = e.cells || [];
+        if (cells.length < 2) continue;
+        decoLines.push({
+          lines: [cells.map(i => idxRC(i, nCols))],
+          outlineC: e.kind === 'low' ? DECO.extremeLow.color : DECO.extremeHigh.color,
+          width: 0.2,
+          isNewConstraint: true,
+        });
+        any = true;
+      }
+      if (any) { dropped.add('extreme-ends'); legend.push(rules.extremeEnds[lang]); }
+    }
 
     /* Hitpoint arrows: one short segment per set direction so intent survives. */
     const DIR8 = [
