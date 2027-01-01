@@ -53,6 +53,7 @@
     lockout:      { color: '#f43f5e', label: { en: 'rose',         zh: '玫红色' } },
     sequence:     { color: '#14b8a6', label: { en: 'teal',         zh: '青绿色' } },
     hitpoint:     { color: '#1e40af', label: { en: 'dark blue',    zh: '深蓝色' } },
+    sameArrow:    { color: '#4c1d95', label: { en: 'deep violet',  zh: '深紫色' } },
     countCircle:  { color: '#000000', label: { en: 'black circle', zh: '黑圆' } },
     indexCol:     { color: '#009688', label: { en: 'teal "C"',     zh: '青色 C' } },
     indexRow:     { color: '#795548', label: { en: 'brown "R"',    zh: '棕色 R' } },
@@ -83,6 +84,8 @@
                      zh: `${DECO.sequence.label.zh}线：数字构成等差数列。` },
       hitpoint:    { en: `${DECO.hitpoint.label.en} short arrows — the arrow cell's digit equals the total of "hits" along its directions (a hit is a downstream cell whose digit equals its distance).`,
                      zh: `${DECO.hitpoint.label.zh}短箭头：起点数字 = 各方向上「命中数」之和（命中：下游格数字 = 距离）。` },
+      sameArrow:   { en: `${DECO.sameArrow.label.en} short arrows — if the arrow cell's digit is V, the cell V squares along the arrow must also be V.`,
+                     zh: `${DECO.sameArrow.label.zh}短箭头：若箭头格数字为 V，则沿箭头方向走 V 格的位置也必须为 V。` },
       compare:     { en: 'Comparison marks (< / >) on shared edges show the digit relation between the two neighbouring cells.',
                      zh: '相邻两格边界上的 </> 号表示两格之间的大小关系。' },
       countCircle: { en: `${DECO.countCircle.label.en}s (counting circles) — if digit v appears in any circle, exactly v circles hold the digit v.`,
@@ -353,6 +356,29 @@
         }
       }
       if (any) { dropped.add('hitpoint-arrow'); legend.push(rules.hitpoint[lang]); }
+    }
+    /* Same-value step arrows: same short-segment drawing as Hitpoint arrows,
+       in their own colour, with the rule spelled out in the ruleset. */
+    if ((p.sameArrows || []).length) {
+      let any = false;
+      for (const a of p.sameArrows) {
+        if (!a.dirs) continue;
+        const r0 = (a.cell / nCols) | 0, c0 = a.cell % nCols;
+        for (let d = 0; d < 8; d++) {
+          if (!(a.dirs & (1 << d))) continue;
+          const [dr, dc] = DIR8[d];
+          const r1 = r0 + dr, c1 = c0 + dc;
+          if (r1 < 0 || r1 >= nRows || c1 < 0 || c1 >= nCols) continue;
+          decoLines.push({
+            lines: [[idxRC(a.cell, nCols), RC(r1 + 1, c1 + 1)]],
+            outlineC: DECO.sameArrow.color,
+            width: 0.15,
+            isNewConstraint: true,
+          });
+          any = true;
+        }
+      }
+      if (any) { dropped.add('same-arrow'); legend.push(rules.sameArrow[lang]); }
     }
     if (decoLines.length) out.line = decoLines;
 

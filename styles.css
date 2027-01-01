@@ -22,6 +22,8 @@
   --hint-opacity: 0.85;
   /* User-authored candidate notes (per-cell allow-lists). */
   --note-color: #fbbf24;
+  /* Same-value step arrows (distinct from the blue Hitpoint arrows). */
+  --sa-color: #34d399;
 }
 
 :root[data-theme="light"] {
@@ -42,6 +44,7 @@
   --hint-color: #5b6289;
   --hint-opacity: 0.55;
   --note-color: #b45309;
+  --sa-color: #059669;
 }
 
 body {
@@ -987,6 +990,16 @@ section {
   stroke-linecap: round;
 }
 .hp-svg .hp-head { fill: var(--accent); stroke: none; }
+
+/* Same-value step arrows (per-cell, 8 directions) — green to stand apart
+   from the blue Hitpoint arrows. */
+.sa-svg { position: absolute; top: 0; left: 0; pointer-events: none; overflow: visible; z-index: 2; }
+.sa-svg .sa-shaft {
+  stroke: var(--sa-color);
+  fill: none;
+  stroke-linecap: round;
+}
+.sa-svg .sa-head { fill: var(--sa-color); stroke: none; }
 
 /* Column / Row index cell tints — visible in every tool so the constraint
    is discoverable outside the editor. */

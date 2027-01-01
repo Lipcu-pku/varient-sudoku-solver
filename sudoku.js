@@ -100,6 +100,7 @@ window.SudokuApp = (function () {
       colIndex:  { en: 'Column Index', zh: '列索引' },
       rowIndex:  { en: 'Row Index',    zh: '行索引' },
       hitpoint:  { en: 'Hitpoint',     zh: '命中箭头' },
+      sameArrow: { en: 'Same-value arrow', zh: '同值箭头' },
       extraRegion:{ en: 'Extra Region', zh: '额外宫' },
       slowThermo:{ en: 'Slow Thermo',  zh: '慢速温度计' },
       between:   { en: 'Between',      zh: '介于线' },
@@ -175,6 +176,10 @@ window.SudokuApp = (function () {
       hitpoint: {
         en: 'Pick one of the 8 compass directions, then click a cell to toggle that arrow on it. A cell may have multiple arrows. The cell\'s digit equals the sum over each arrow direction of downstream cells whose value V equals its distance k from the arrow cell.',
         zh: '先选择 8 方向中的一个，再点击格子切换该方向的箭头。同一格可有多个方向。该格数字 D 等于：对每个方向沿该方向前进，若第 k 格数字 V 等于 k，则将 V 计入总和；总和等于 D。',
+      },
+      sameArrow: {
+        en: 'Pick a direction, then click a cell to toggle that arrow on it. If the cell\'s digit is V, the cell reached by walking V squares along the arrow must also be V. The target must be on the board (not a hole), otherwise V is not allowed there. Note: the same digit cannot repeat in a row / column / box, so horizontal or vertical arrows (and diagonal ones that stay inside the box) can never be satisfied — the panel warns about arrows with no feasible digit.',
+        zh: '先选方向，再点击格子切换该方向的箭头（同一格可放多个方向）。若该格数字为 V，则沿箭头方向走 V 格的位置也必须为 V；目标格必须仍在盘面内（且不是删除格），否则该格不能取 V。注意：同一行/列/宫不能有重复数字，所以水平/竖直箭头（以及仍落在同一宫内的斜向箭头）永远无法满足——面板会提示无法满足的箭头。',
       },
       extraRegion: {
         en: 'Pick a color, then paint cells that share a "no-repeat" region. Each color is a separate region — digits cannot repeat within one. "Finish region" to start a new one.',
@@ -333,6 +338,9 @@ window.SudokuApp = (function () {
       rowIndexDrag: false,
       /* Hitpoint tool: which direction to toggle when a cell is clicked. */
       hitpointDir: 3,   /* SE by default */
+      /* Same-value step-arrow tool: direction to toggle on click (SE default,
+         since diagonal arrows are the ones that can be satisfied in a sudoku). */
+      sameArrowDir: 3,
       /* Extra-region draft (multi-cell region, no sum). */
       erDraft: { cells: [] },
       erDrag: null,     /* null | { mode: 'add' | 'remove' } */
@@ -509,7 +517,7 @@ window.SudokuApp = (function () {
   const TOOL_GROUPS = [
     { label: { en: 'Basic',      zh: '基础'   }, tools: ['digit', 'notes', 'region', 'rainbow', 'cage', 'extraRegion', 'grid'] },
     { label: { en: 'Lines',      zh: '线约束' }, tools: ['thermo', 'slowThermo', 'whisper', 'regionSum', 'modular', 'renban', 'palindrome', 'entropic', 'parityLine', 'between', 'lockout', 'sequence'] },
-    { label: { en: 'Arrows',     zh: '箭头'   }, tools: ['arrow', 'hitpoint'] },
+    { label: { en: 'Arrows',     zh: '箭头'   }, tools: ['arrow', 'hitpoint', 'sameArrow'] },
     { label: { en: 'Edge clues', zh: '外圈线索' }, tools: ['sky', 'sandwich', 'littleKiller', 'xsum'] },
     { label: { en: 'Edge marks', zh: '边标记' }, tools: ['kropki', 'compare', 'xv'] },
     { label: { en: 'Point marks',zh: '点标记' }, tools: ['quadruple'] },
@@ -584,6 +592,7 @@ window.SudokuApp = (function () {
     if (state.tool === 'colIndex')  fillColIndexPanel(p);
     if (state.tool === 'rowIndex')  fillRowIndexPanel(p);
     if (state.tool === 'hitpoint')  fillHitpointPanel(p);
+    if (state.tool === 'sameArrow') fillSameArrowPanel(p);
     if (state.tool === 'extraRegion') fillExtraRegionPanel(p);
     if (state.tool === 'xsum')      fillXSumPanel(p);
     if (state.tool === 'countCircle') fillCountCirclePanel(p);
@@ -999,6 +1008,7 @@ window.SudokuApp = (function () {
       pz.xv      = (pz.xv      || []).filter(d => d.a !== i && d.b !== i);
       pz.arrows  = (pz.arrows  || []).filter(a => !a.base.includes(i) && !a.path.includes(i));
       pz.hitpoints=(pz.hitpoints||[]).filter(h => h.cell !== i);
+      pz.sameArrows=(pz.sameArrows||[]).filter(a => a.cell !== i);
       pz.extraRegions=(pz.extraRegions||[]).map(er => ({ cells: er.cells.filter(x => x !== i) })).filter(er => er.cells.length);
     }
     rebuild();
@@ -1592,8 +1602,8 @@ window.SudokuApp = (function () {
   function fillColIndexPanel(p) { fillIndexPanelShared(p, 'colIndex'); }
   function fillRowIndexPanel(p) { fillIndexPanelShared(p, 'rowIndex'); }
 
-  /* ---------- Hitpoint Arrow tool ---------- */
-  const HITPOINT_DIRS = [
+  /* ---------- Compass directions shared by per-cell arrow tools ---------- */
+  const COMPASS_DIRS = [
     { bit: 0, glyph: '↑',  en: 'N',  zh: '北' },
     { bit: 1, glyph: '↗',  en: 'NE', zh: '东北' },
     { bit: 2, glyph: '→',  en: 'E',  zh: '东' },
@@ -1603,10 +1613,15 @@ window.SudokuApp = (function () {
     { bit: 6, glyph: '←',  en: 'W',  zh: '西' },
     { bit: 7, glyph: '↖',  en: 'NW', zh: '西北' },
   ];
+  /* Same order as COMPASS_DIRS: [dRow, dCol] per direction bit. */
+  const COMPASS_OFFSETS = [
+    [-1, 0], [-1, 1], [0, 1], [1, 1],
+    [1, 0], [1, -1], [0, -1], [-1, -1],
+  ];
 
   function fillHitpointPanel(p) {
     p.appendChild(el('span', null, L({ en: 'Direction', zh: '方向' }) + ':'));
-    HITPOINT_DIRS.forEach(dr => {
+    COMPASS_DIRS.forEach(dr => {
       const chip = el('button', 'chip' + (state.hitpointDir === dr.bit ? ' active' : ''));
       chip.textContent = dr.glyph;
       chip.title = L({ en: dr.en, zh: dr.zh });
@@ -1632,6 +1647,93 @@ window.SudokuApp = (function () {
     const mb = 1 << bit;
     const list = state.puzzle.hitpoints;
     const found = list.findIndex(h => h.cell === i);
+    if (found >= 0) {
+      const cur = list[found];
+      cur.dirs ^= mb;
+      if (!cur.dirs) list.splice(found, 1);
+    } else {
+      list.push({ cell: i, dirs: mb });
+    }
+    rebuild();
+  }
+
+  /* ---------- Same-value step-arrow tool ----------
+     Rule: if a cell holds digit V, the cell reached by walking V squares
+     along the arrow must also hold V. The target must exist (in-board, not a
+     deleted hole). Because a digit cannot repeat in a row / column / region,
+     arrows whose target would share one with the arrow cell have no feasible
+     value at all; sameArrowFeasibleValues() is used only for the panel
+     warning (the solver enforces the real rule). */
+  function sameArrowFeasibleValues(pz, cell, dirs) {
+    const N = pz.N;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
+    const r0 = (cell / nCols) | 0, c0 = cell % nCols;
+    const out = [];
+    for (let v = 1; v <= N; v++) {
+      let ok = true;
+      for (let d = 0; d < 8 && ok; d++) {
+        if (!(dirs & (1 << d))) continue;
+        const tr = r0 + COMPASS_OFFSETS[d][0] * v, tc = c0 + COMPASS_OFFSETS[d][1] * v;
+        if (tr < 0 || tr >= nRows || tc < 0 || tc >= nCols) { ok = false; break; }
+        const t = tr * nCols + tc;
+        if (pz.deleted && pz.deleted[t]) { ok = false; break; }
+        if (tr === r0 || tc === c0) { ok = false; break; }             /* same row/col → repeat */
+        const reg = pz.regions[cell];
+        if (reg >= 0 && pz.regions[t] === reg) { ok = false; break; }  /* same region → repeat */
+      }
+      if (ok) out.push(v);
+    }
+    return out;
+  }
+
+  function fillSameArrowPanel(p) {
+    p.appendChild(el('span', null, L({ en: 'Direction', zh: '方向' }) + ':'));
+    COMPASS_DIRS.forEach(dr => {
+      const chip = el('button', 'chip' + (state.sameArrowDir === dr.bit ? ' active' : ''));
+      chip.textContent = dr.glyph;
+      chip.title = L({ en: dr.en, zh: dr.zh });
+      chip.addEventListener('click', () => {
+        state.sameArrowDir = dr.bit;
+        fillToolPanel();
+      });
+      p.appendChild(chip);
+    });
+    const pz = state.puzzle;
+    const list = pz.sameArrows || [];
+    p.appendChild(el('span', null,
+      L({ en: `Cells: ${list.length}`, zh: `格子数：${list.length}` })));
+    if (list.length) {
+      p.appendChild(btn({ en: 'Clear all', zh: '清空全部' }, {
+        secondary: true,
+        onClick: () => { pz.sameArrows = []; rebuild(); },
+      }));
+    }
+    /* Warn about arrows that can never be satisfied (no feasible digit). */
+    list.forEach(a => {
+      if (!a.dirs) return;
+      const vals = sameArrowFeasibleValues(pz, a.cell, a.dirs);
+      if (vals.length) return;
+      const nRows = pz.rows != null ? pz.rows : pz.N;
+      const nCols = pz.cols != null ? pz.cols : pz.N;
+      const r = ((a.cell / nCols) | 0) + 1, c = (a.cell % nCols) + 1;
+      const warn = el('div', 'hint sa-warn');
+      warn.style.flex = '1 1 100%';
+      warn.style.textAlign = 'center';
+      warn.style.color = 'var(--danger, #dc2626)';
+      warn.textContent = L({
+        en: `R${r}C${c}: this arrow can never be satisfied (target off-board, or it would repeat a digit in the same row / column / box).`,
+        zh: `R${r}C${c}：此箭头永远无法满足（目标越界，或会与起点同行/同列/同宫而重复数字）。`,
+      });
+      p.appendChild(warn);
+    });
+  }
+
+  function handleSameArrowClick(i) {
+    const mb = 1 << state.sameArrowDir;
+    const pz = state.puzzle;
+    const list = pz.sameArrows || (pz.sameArrows = []);
+    const found = list.findIndex(a => a.cell === i);
     if (found >= 0) {
       const cur = list[found];
       cur.dirs ^= mb;
@@ -2348,6 +2450,9 @@ window.SudokuApp = (function () {
 
     /* Hitpoint per-cell arrows. */
     drawHitpointArrows();
+
+    /* Same-value step arrows (per-cell, 8 directions). */
+    drawSameArrows();
 
     /* Extra regions (colored tint + dashed outline). */
     drawExtraRegions();
@@ -3146,6 +3251,61 @@ window.SudokuApp = (function () {
     grid.appendChild(svg);
   }
 
+  /* Same-value step arrows: same 8-direction arrowheads as the Hitpoint
+     arrows, but in a distinct colour so the two rule types don't get mixed
+     up. Supports rectangular / holey grids (unlike the older square-only
+     overlays, this one uses rows/cols for positioning). */
+  function drawSameArrows() {
+    const pz = state.puzzle;
+    const N = pz.N;
+    const nRows = pz.rows != null ? pz.rows : N;
+    const nCols = pz.cols != null ? pz.cols : N;
+    const list = pz.sameArrows || [];
+    const size = state.dom.cellSize;
+    const grid = state.dom.grid;
+    grid.querySelectorAll('.sa-svg').forEach(n => n.remove());
+    if (!list.length) return;
+    const W = nCols * size, H = nRows * size;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'sa-svg');
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    const DIRS = self.SameArrowHelpers ? self.SameArrowHelpers.DIRS : COMPASS_OFFSETS;
+    for (const a of list) {
+      const r = (a.cell / nCols) | 0, c = a.cell % nCols;
+      const cx = c * size + size / 2, cy = r * size + size / 2;
+      for (let d = 0; d < 8; d++) {
+        if (!(a.dirs & (1 << d))) continue;
+        const [dr, dc] = DIRS[d];
+        const len = Math.hypot(dr, dc);
+        const ux = dc / len, uy = dr / len;
+        const R = size * 0.42;       /* tip distance from centre */
+        const L = size * 0.24;       /* arrow length */
+        const tipX = cx + ux * R, tipY = cy + uy * R;
+        const tailX = cx + ux * (R - L), tailY = cy + uy * (R - L);
+        const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        line.setAttribute('class', 'sa-shaft');
+        line.setAttribute('x1', tailX);
+        line.setAttribute('y1', tailY);
+        line.setAttribute('x2', tipX);
+        line.setAttribute('y2', tipY);
+        line.setAttribute('stroke-width', Math.max(1.2, size * 0.055));
+        svg.appendChild(line);
+        const Hh = size * 0.10, Ww = size * 0.07;
+        const bx = tipX - ux * Hh, by = tipY - uy * Hh;
+        const px = -uy, py = ux;
+        const p1 = [bx + px * Ww, by + py * Ww];
+        const p2 = [bx - px * Ww, by - py * Ww];
+        const head = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+        head.setAttribute('class', 'sa-head');
+        head.setAttribute('points', `${tipX},${tipY} ${p1[0]},${p1[1]} ${p2[0]},${p2[1]}`);
+        svg.appendChild(head);
+      }
+    }
+    grid.appendChild(svg);
+  }
+
   /* Extra region overlay: for each region, tint every cell in that region
      via a per-cell CSS variable + inset dashed outline (like a cage but
      without a sum). Multiple regions may share cells — later regions
@@ -3500,6 +3660,7 @@ window.SudokuApp = (function () {
       else if (state.tool === 'colIndex') { e.preventDefault(); state.colIndexDrag = true; paintIndexLight(i, 'colIndex'); }
       else if (state.tool === 'rowIndex') { e.preventDefault(); state.rowIndexDrag = true; paintIndexLight(i, 'rowIndex'); }
       else if (state.tool === 'hitpoint') { e.preventDefault(); handleHitpointClick(i); }
+      else if (state.tool === 'sameArrow') { e.preventDefault(); handleSameArrowClick(i); }
       else if (state.tool === 'countCircle') { e.preventDefault(); state.ccDrag = null; paintCountCircleLight(i); }
       else if (state.tool === 'grid') { e.preventDefault(); toggleDeletedCell(i); }
     });
@@ -3969,6 +4130,12 @@ window.SudokuApp = (function () {
 
   /* ---------- Analyze (conflicts + optional solve) ---------- */
   function analyze() {
+    /* Any solve still in flight is now stale. Cancel it: this analyze() may
+       return early (conflict, live-solve off, empty puzzle) without posting a
+       new request, and without this a late result from the old request would
+       land on the freshly rebuilt grid. postSolve() starts a new worker when
+       this call does reach the solver. */
+    cancelSolve();
     state.solutionIdx = 0;
     state.solutions = [];
     state.reachedCap = false;
@@ -4046,6 +4213,7 @@ window.SudokuApp = (function () {
       (p.colIndex && Array.prototype.some.call(p.colIndex, v => !!v)) ||
       (p.rowIndex && Array.prototype.some.call(p.rowIndex, v => !!v)) ||
       (p.hitpoints && p.hitpoints.length) ||
+      (p.sameArrows && p.sameArrows.length) ||
       (p.extraRegions && p.extraRegions.length) ||
       (p.slowThermos && p.slowThermos.length) ||
       (p.betweenLines && p.betweenLines.length) ||
@@ -4191,6 +4359,18 @@ window.SudokuApp = (function () {
     /* Kept as the single entry point so both live-solve (analyze) and the
        manual "Solve" button reach the worker the same way. */
     postSolve(triggeredByLive);
+  }
+
+  /* Invalidate (and stop) the in-flight solve, if any. Called at the start of
+     analyze() so early returns never let a stale result render on a grid that
+     has already changed. */
+  function cancelSolve() {
+    if (solverBusy && solver) {
+      try { solver.terminate(); } catch (_) {}
+      solver = null;
+      solverBusy = false;
+    }
+    solverActiveId = 0;
   }
 
   function renderSolution(elapsedMs) {

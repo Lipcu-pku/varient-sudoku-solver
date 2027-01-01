@@ -32,6 +32,7 @@ importScripts(
   'constraints/little-killer.js',
   'constraints/index-cells.js',
   'constraints/hitpoint-arrow.js',
+  'constraints/same-arrow.js',
   'constraints/extra-region.js',
   'constraints/disjoint.js',
   'constraints/slow-thermo.js',
